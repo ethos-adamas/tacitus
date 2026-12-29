@@ -125,3 +125,61 @@ describe('useRicercaMessaggi hooks', () => {
     expect(chatHook.result.current.hits.map(h => h.messageId)).toEqual(['m2']);
   });
 });
+
+it('rimuove il vecchio testo dall’indice globale e della chat anche con modifica e nuovo messaggio nello stesso aggiornamento', () => {
+  // Given
+  const store = createTestStore();
+  const first = {
+    id: 'm1',
+    direzione: 'ricevuto' as const,
+    testo: 'primo',
+    creatoIl: 1,
+  };
+  const middle = { ...first, id: 'm2', testo: 'vecchio', creatoIl: 2 };
+  const last = { ...first, id: 'm3', testo: 'ultimo', creatoIl: 3 };
+  const chat = {
+    tacitusId: BOB_ID,
+    bozza: '',
+    nonLetti: 0,
+    messaggi: [first, middle, last],
+  };
+  store.dispatch(
+    contattoAssociato({ tacitusId: BOB_ID, nickname: 'bob', online: true }),
+  );
+  store.dispatch(conversazioniCaricate({ perContatto: { [BOB_ID]: chat } }));
+  const wrapper = ({ children }: { children: ReactNode }) => (
+    <Provider store={store}>{children}</Provider>
+  );
+  const hook = renderHook(
+    ({ query, messages }) => ({
+      global: useRicercaGlobale(query, true).messageHits,
+      local: useRicercaInChat(BOB_ID, 'contatto', 'Bob', messages, query, true)
+        .hits,
+    }),
+    { wrapper, initialProps: { query: 'vecchio', messages: chat.messaggi } },
+  );
+
+  // When
+  const messages = [
+    first,
+    { ...middle, testo: 'sostituito', modificatoIl: 8 },
+    last,
+    { ...first, id: 'm4', creatoIl: 9 },
+  ];
+  act(() => {
+    store.dispatch(
+      conversazioniCaricate({
+        perContatto: { [BOB_ID]: { ...chat, messaggi: messages } },
+      }),
+    );
+  });
+  hook.rerender({ query: 'vecchio', messages });
+  const stale = hook.result.current;
+  hook.rerender({ query: 'sostituito', messages });
+
+  // Then
+  expect(stale).toEqual({ global: [], local: [] });
+  expect(hook.result.current.global.map(hit => hit.messageId)).toEqual(['m2']);
+  expect(hook.result.current.local.map(hit => hit.messageId)).toEqual(['m2']);
+  hook.unmount();
+});

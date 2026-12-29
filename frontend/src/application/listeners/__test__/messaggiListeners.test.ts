@@ -1962,7 +1962,7 @@ describe('risposte e reazioni E2EE 1-a-1', () => {
           aliceNode.sessioni.dispositiviPronti(bob.tacitusId).length === 2 &&
           bobNode1.sessioni.pronta(alice.tacitusId) &&
           bobNode2.sessioni.pronta(alice.tacitusId) &&
-          aliceNode.store.getState().outbox.items.length === 0
+          vi.mocked(aliceRelay.inviaMessaggio).mock.calls.length > 0
         ) {
           break;
         }
@@ -1970,7 +1970,9 @@ describe('risposte e reazioni E2EE 1-a-1', () => {
       }
     }
 
-    // Then: appena la prima sessione (dev_b1 o dev_b2) diventa pronta l'outbox si drena subito senza attese bloccanti
+    // Then la prima sessione pronta invia subito e la coda attende la conferma
+    expect(aliceNode.store.getState().outbox.items).toHaveLength(1);
+    aliceNode.store.dispatch(messaggioConfermatoRelay('req-outbox-flush'));
     expect(aliceNode.store.getState().outbox.items).toEqual([]);
     const flushedCalls = vi.mocked(aliceRelay.inviaMessaggio).mock.calls;
     expect(flushedCalls.length).toBeGreaterThanOrEqual(1);
@@ -2198,8 +2200,10 @@ describe('risposte e reazioni E2EE 1-a-1', () => {
     );
     await flushAsync();
 
-    // Then: outbox drenato anche se il contatto è offline
+    // Then la conferma libera la coda anche se il contatto è offline
     expect(relay.inviaMessaggio).toHaveBeenCalledTimes(1);
+    expect(store.getState().outbox.items).toHaveLength(1);
+    store.dispatch(messaggioConfermatoRelay('req-offline-flush'));
     expect(store.getState().outbox.items).toEqual([]);
 
     // When: invio dal vivo fallisce (es. throws durante inviaMessaggio) per messaggio e contatto condiviso
@@ -2507,6 +2511,7 @@ describe('risposte e reazioni E2EE 1-a-1', () => {
 
     // Given: store con outbox abilitato e Bob temporaneamente offline
     const outboxRelay = createMockRelay();
+    vi.mocked(outboxRelay.inviaMessaggio).mockReturnValue('voice-ack');
     const outboxSessioni = createMockSessioni({
       pronta: vi.fn(() => true),
       cifraContenuto: vi.fn(() => 'cipher-voice-outbox'),
@@ -2566,6 +2571,8 @@ describe('risposte e reazioni E2EE 1-a-1', () => {
     await flushAsync();
 
     // Then
+    expect(outboxStore.getState().outbox.items).toHaveLength(1);
+    outboxStore.dispatch(messaggioConfermatoRelay('voice-ack'));
     expect(outboxStore.getState().outbox.items).toEqual([]);
     expect(outboxSessioni.cifraContenuto).toHaveBeenCalledTimes(1);
     expect(outboxRelay.inviaMessaggio).toHaveBeenCalledWith(

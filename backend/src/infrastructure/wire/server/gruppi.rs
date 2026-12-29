@@ -6,6 +6,20 @@ use crate::{application::relay::EventoSessione, domain::gruppi::TipoPayloadPairw
 use super::{FrameServer, VERSIONE_PROTOCOLLO};
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct CambioRuoloWire {
+    pub owner_id: String,
+    pub owner_identity_nickname: String,
+    pub owner_public_key: String,
+    pub target_id: String,
+    pub target_identity_nickname: String,
+    pub target_public_key: String,
+    pub action: String,
+    pub member_epoch: u64,
+    pub revision: usize,
+    pub signature: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct MembroGruppoWire {
     pub tacitus_id: String,
     pub nickname: String,
@@ -19,6 +33,8 @@ pub struct MembroGruppoWire {
 pub struct RevocaGruppoWire {
     pub target_id: String,
     pub epoch: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub issuer_id: Option<String>,
     pub revocation_signature: String,
 }
 
@@ -31,6 +47,30 @@ fn kind_pairwise_wire(tipo: TipoPayloadPairwiseGruppo) -> &'static str {
 
 pub(super) fn da_evento(evento: EventoSessione) -> FrameServer {
     match evento {
+        EventoSessione::RuoliGruppoAggiornati {
+            richiesta,
+            group_id,
+            cambi,
+        } => FrameServer::RuoliGruppoAggiornati {
+            v: VERSIONE_PROTOCOLLO,
+            request_id: richiesta.map(|r| r.as_str().to_owned()),
+            group_id: group_id.to_string(),
+            changes: cambi
+                .into_iter()
+                .map(|c| CambioRuoloWire {
+                    owner_id: c.proprietario.to_string(),
+                    owner_identity_nickname: c.nickname_proprietario,
+                    owner_public_key: URL_SAFE_NO_PAD.encode(c.chiave_proprietario),
+                    target_id: c.modifica.destinatario.to_string(),
+                    target_identity_nickname: c.nickname_destinatario,
+                    target_public_key: URL_SAFE_NO_PAD.encode(c.chiave_destinatario),
+                    action: c.modifica.azione.as_str().to_owned(),
+                    member_epoch: c.modifica.epoca_membro,
+                    revision: c.modifica.revisione,
+                    signature: URL_SAFE_NO_PAD.encode(c.modifica.firma),
+                })
+                .collect(),
+        },
         EventoSessione::StatoGruppo {
             richiesta,
             group_id,
@@ -38,6 +78,7 @@ pub(super) fn da_evento(evento: EventoSessione) -> FrameServer {
             creatore_id,
             membri,
             revoche,
+            revisione_ruoli,
             totale_revoche,
         } => FrameServer::StatoGruppo {
             v: VERSIONE_PROTOCOLLO,
@@ -60,9 +101,11 @@ pub(super) fn da_evento(evento: EventoSessione) -> FrameServer {
                 .map(|r| RevocaGruppoWire {
                     target_id: r.destinatario().to_string(),
                     epoch: r.epoca(),
+                    issuer_id: r.firmatario().map(ToString::to_string),
                     revocation_signature: URL_SAFE_NO_PAD.encode(r.firma()),
                 })
                 .collect(),
+            role_revision: (revisione_ruoli > 0).then_some(revisione_ruoli),
             total_revocations: totale_revoche,
         },
         EventoSessione::RevocheGruppoSincronizzate {
@@ -84,6 +127,7 @@ pub(super) fn da_evento(evento: EventoSessione) -> FrameServer {
                 .map(|r| RevocaGruppoWire {
                     target_id: r.destinatario().to_string(),
                     epoch: r.epoca(),
+                    issuer_id: r.firmatario().map(ToString::to_string),
                     revocation_signature: URL_SAFE_NO_PAD.encode(r.firma()),
                 })
                 .collect(),
@@ -134,6 +178,7 @@ pub(super) fn da_evento(evento: EventoSessione) -> FrameServer {
             group_id: group_id.to_string(),
             target_id: revoca.destinatario().to_string(),
             epoch: revoca.epoca(),
+            issuer_id: revoca.firmatario().map(ToString::to_string),
             revocation_signature: URL_SAFE_NO_PAD.encode(revoca.firma()),
         },
         EventoSessione::GruppoSciolto { group_id, firma } => FrameServer::GruppoSciolto {
@@ -145,6 +190,7 @@ pub(super) fn da_evento(evento: EventoSessione) -> FrameServer {
             group_id,
             nome,
             creatore_id,
+            fondatore_id,
             creatore_nickname,
             creatore_identity_nickname,
             creatore_chiave_pubblica,
@@ -155,6 +201,7 @@ pub(super) fn da_evento(evento: EventoSessione) -> FrameServer {
             group_id: group_id.to_string(),
             group_name: nome.as_str().to_owned(),
             creator_id: creatore_id.to_string(),
+            founder_id: fondatore_id.map(|id| id.to_string()),
             creator_nickname: creatore_nickname,
             creator_identity_nickname: creatore_identity_nickname,
             creator_public_key: URL_SAFE_NO_PAD.encode(creatore_chiave_pubblica),

@@ -2,6 +2,21 @@
 
 Tutte le novità principali di Tacitus, raccontate in modo semplice per chi usa l'app ogni giorno.
 
+## 5.3.0
+
+Dopo la prima apertura online puoi riaprire Tacitus anche in modalità aereo. Ritrovi le tue conversazioni, cerchi nei messaggi e negli allegati già disponibili e prepari testi e vocali che partono al ritorno della rete.
+
+- Puoi correggere un testo inviato, anche con Freccia su a campo vuoto, formattarlo in grassetto, corsivo, barrato o codice e scorrere sulla bolla per rispondere.
+- Seleziona più messaggi per copiarli, inoltrarli, salvarli o scaricare gli allegati insieme. Le date e il primo messaggio non letto separano la cronologia. Dopo un salto puoi tornare al punto di partenza.
+- Invia foto e file cifrati anche a chi è offline. I trasferimenti interrotti si possono riprendere o annullare. Il limite per file sale a 32 MiB nelle chat private e a 10 MiB nei gruppi.
+- Scatta, registra e guarda i video nella chat. Puoi aggiungere didascalie, ritagliare, ruotare e annotare le foto, scegliere la qualità e sfogliare i PDF. Adesivi e GIF funzionano anche senza servizi esterni.
+- Trova foto, video, file, link e vocali per mese oppure cerca per mittente con `da:nome`. I vocali continuano a suonare mentre cambi chat e riconosci quelli ancora da ascoltare.
+- Nei Messaggi salvati puoi tornare all’originale, filtrare per provenienza o etichetta, spuntare le voci di una lista e impostare promemoria che vedi quando apri Tacitus.
+- Seleziona più chat per archiviarle, silenziarle o cancellarne la cronologia locale. Puoi anche silenziare un contatto per un periodo a scelta.
+- Ultra Privacy nasconde contatti e messaggi finché li tocchi o ci passi sopra. Se vuoi, puoi mostrare nell’elenco l’ultimo messaggio con ora, bozze e allegati. Entrambe le opzioni sono inizialmente disattivate.
+- In Dati e archiviazione puoi controllare lo spazio per chat, trovare gli allegati più pesanti, verificare quali copie sono disponibili e liberare spazio. Puoi esportare i testi della cronologia in un archivio protetto da password.
+- Aggiungi un contatto inquadrando il suo QR. Nei gruppi puoi creare sondaggi riservati ai membri, nominare più amministratori e trasferire la proprietà. Per usare le nuove funzioni insieme, aggiorna Tacitus sui dispositivi coinvolti.
+
 ## 5.2.3
 
 Questa versione migliora il recupero dei messaggi al ritorno della connessione e la navigazione tra le foto.

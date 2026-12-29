@@ -1,3 +1,4 @@
+import { messaggioAggiornato } from '../../store/modifiche';
 import { isAnyOf, type UnknownAction } from '@reduxjs/toolkit';
 import {
   parseGroupId,
@@ -28,6 +29,7 @@ import {
   ricezioneFotoCambiata,
 } from '../../store/albumSlice';
 import {
+  archivioChatImpostato,
   chatArchiviataAlternata,
   chatArchiviateSincronizzateApplicate,
   chatRimossaDaArchivio,
@@ -159,6 +161,7 @@ const extractGroupIdFromAction = (action: unknown): GroupId | undefined => {
 };
 
 export const isSyncableLocalEvent = isAnyOf(
+  messaggioAggiornato,
   messaggioInviato,
   messaggioRicevuto,
   messaggioNonInviato,
@@ -197,6 +200,7 @@ export const isSyncableLocalEvent = isAnyOf(
   nicknameLocaleAggiornato,
   chatFissataAlternata,
   chatFissateRiordinate,
+  archivioChatImpostato,
   chatArchiviataAlternata,
   chatRimossaDaArchivio,
   rimuoviArchivioSuMessaggioImpostato,
@@ -210,6 +214,16 @@ const buildLocalSyncOperation = (
   state: RootState,
   originalState: RootState,
 ): OperazioneSync | undefined => {
+  if (messaggioAggiornato.match(action)) {
+    // Reactions have their own sync operations. A delayed edit must never
+    // resurrect a reaction removed on a sibling.
+    const op = { ...action.payload.op };
+    if (op.messaggio.reazioni) {
+      op.messaggio = { ...op.messaggio };
+      delete op.messaggio.reazioni;
+    }
+    return op;
+  }
   if (messaggioInviato.match(action) || messaggioRicevuto.match(action)) {
     return {
       kind: 'messaggio.contatto',
@@ -462,6 +476,7 @@ const buildLocalSyncOperation = (
     };
   }
   if (
+    archivioChatImpostato.match(action) ||
     chatArchiviataAlternata.match(action) ||
     chatRimossaDaArchivio.match(action) ||
     rimuoviArchivioSuMessaggioImpostato.match(action)
@@ -798,6 +813,8 @@ export const handleDecryptedEnvelope = async (
   switch (envelope.kind) {
     case 'sync.asset_blob':
     case 'sync.asset_request':
+    case 'sync.asset_check':
+    case 'sync.asset_status':
     case 'sync.asset_meta':
     case 'sync.asset_chunk':
     case 'sync.asset_ack': {

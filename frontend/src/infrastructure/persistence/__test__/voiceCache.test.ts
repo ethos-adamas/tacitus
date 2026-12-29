@@ -12,6 +12,9 @@ import {
 } from '../idbConnection';
 import {
   clearCachedVoiceBlobs,
+  saveQueuedVoiceBlob,
+  loadQueuedVoiceBlob,
+  deleteQueuedVoiceBlob,
   isLockWrappedVoiceRecord,
   loadCachedVoiceBlob,
   MAX_CACHED_VOICE_BLOBS,
@@ -158,6 +161,52 @@ describe('voiceCache', () => {
     resetVoiceCacheConnection();
     vi.restoreAllMocks();
     vi.unstubAllGlobals();
+  });
+
+  it('avvisa prima di archiviare una registrazione quando lo spazio stimato è insufficiente', async () => {
+    // Given
+    const { indexedDB } = createMemoryVoiceIndexedDb();
+    vi.stubGlobal('indexedDB', indexedDB);
+    vi.stubGlobal('navigator', {
+      storage: { estimate: async () => ({ quota: 500, usage: 499 }) },
+    });
+    const identity = await createTestIdentity();
+    const id = makeBlobId('full');
+
+    // When
+    const saving = saveQueuedVoiceBlob(identity, id, new Uint8Array([5, 6, 7]));
+
+    // Then
+    await expect(saving).rejects.toMatchObject({ name: 'QuotaExceededError' });
+    expect(await loadQueuedVoiceBlob(identity, id)).toBeUndefined();
+  });
+
+  it('conserva la registrazione in attesa durante il ricambio della cache e la isola dagli asset condivisi', async () => {
+    // Given
+    const { indexedDB, stores } = createMemoryVoiceIndexedDb();
+    vi.stubGlobal('indexedDB', indexedDB);
+    const identity = await createTestIdentity();
+    const id = makeBlobId('pending');
+    const bytes = new Uint8Array(
+      new TextEncoder().encode('vocale non inviato'),
+    );
+    await saveQueuedVoiceBlob(identity, id, bytes);
+
+    // When
+    await saveCachedVoiceBlob(identity, makeBlobId('second'), bytes, {
+      maxEntries: 1,
+    });
+    resetVoiceCacheConnection();
+
+    // Then
+    expect(await loadQueuedVoiceBlob(identity, id)).toEqual(bytes);
+    expect(await loadCachedVoiceBlob(identity, id)).toBeUndefined();
+    const record = stores
+      .get(VOICE_CACHE_STORE)
+      ?.get(`pending:${identity.tacitusId}:${id}`) as CachedVoiceRecord;
+    expect(record.ct).not.toEqual(bytes);
+    await deleteQueuedVoiceBlob(identity, id);
+    expect(await loadQueuedVoiceBlob(identity, id)).toBeUndefined();
   });
 
   it('cifra e rilegge i messaggi vocali in IndexedDB senza mai salvare plaintext a riposo', async () => {

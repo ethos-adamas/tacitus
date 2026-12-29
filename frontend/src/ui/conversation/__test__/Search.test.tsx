@@ -1,3 +1,4 @@
+import { ultraPrivacyImpostata } from '../../../application/store/preferenzeChatSlice';
 import { StrictMode } from 'react';
 import {
   act,
@@ -150,6 +151,42 @@ describe('Ricerca globale e ricerca in-chat', () => {
   afterEach(() => {
     cleanup();
     vi.restoreAllMocks();
+  });
+
+  it('protegge le bolle reali, il titolo e i risultati aggiunti dopo aver attivato Ultra Privacy', async () => {
+    // Given
+    const { store, container } = setupAppWithChats();
+    act(() => {
+      store.dispatch(ultraPrivacyImpostata(true));
+      store.dispatch(conversazioneSelezionata(bobId));
+    });
+    const first = container.querySelector('[data-message-id="bob-1"]')!;
+    const second = container.querySelector('[data-message-id="bob-2"]')!;
+    expect(
+      container.querySelector('.conversation-heading[data-private]'),
+    ).not.toBeNull();
+    fireEvent.click(first);
+    expect(first.hasAttribute('data-revealed')).toBe(true);
+    fireEvent.click(second);
+    expect(first.hasAttribute('data-revealed')).toBe(false);
+
+    // When
+    fireEvent.keyDown(window, { key: 'k', ctrlKey: true });
+    const search = screen.getByRole('searchbox', {
+      name: 'Cerca in tutte le chat',
+    });
+    fireEvent.change(search, { target: { value: 'architettra' } });
+    await Promise.resolve();
+    const result = container.querySelector('.global-search-hit')!;
+    expect(result.getAttribute('aria-label')).toContain('Contenuto nascosto');
+    fireEvent.click(result);
+
+    // Then
+    expect(second.hasAttribute('data-revealed')).toBe(false);
+    expect(result.hasAttribute('data-revealed')).toBe(true);
+    expect(store.getState().gruppi.idGruppoAttivo).toBeUndefined();
+    fireEvent.keyDown(result, { key: 'Escape' });
+    expect(result.hasAttribute('data-revealed')).toBe(false);
   });
 
   it('cerca globalmente su chat 1-a-1 e gruppi (anche con Ctrl+K espandendo la sidebar) e apre il messaggio selezionato', () => {

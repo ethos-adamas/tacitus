@@ -85,13 +85,19 @@ export const useMobileSwipeNavigation = ({
       if (window.innerWidth > MOBILE_MAX_WIDTH_PX) return;
       if (event.touches.length !== 1) return;
       if (isIgnoredTarget(event.target)) return;
+      const touch = event.touches[0];
+      if (
+        touch.clientX >= 32 &&
+        event.target instanceof Element &&
+        event.target.closest('.message[data-message-id]')
+      )
+        return;
       const mode: 'close' | 'reopen' | undefined = activeScope
         ? 'close'
         : lastOpenedRef.current
           ? 'reopen'
           : undefined;
       if (!mode) return;
-      const touch = event.touches[0];
       trackRef.current = {
         startX: touch.clientX,
         startY: touch.clientY,

@@ -1,3 +1,4 @@
+import type { PreferenzeChat } from './preferenze';
 import type { ConsensoFoto, PreferenzeAlbum } from './album';
 import type { Conversazione } from './conversazioni';
 import type { ChiaveChat } from './elencoChat';
@@ -5,6 +6,7 @@ import type { GroupId, Gruppo } from './gruppi';
 import type {
   ContattoCondiviso,
   MessaggioVocale,
+  RegistrazioneVocale,
   RiferimentoRisposta,
 } from './messaggi';
 import type { MessaggiSalvati } from './messaggiSalvati';
@@ -23,7 +25,35 @@ import type { TacitusId } from './tacitusId';
 
 export type { ConsensoFoto, PreferenzeAlbum };
 
+export type AggiornamentoInAttesa = {
+  id: string;
+  messageId: string;
+  creatoIl: number;
+} & (
+  | { kind: 'contatto.modifica'; contattoId: TacitusId }
+  | {
+      kind: 'gruppo.modifica' | 'gruppo.sondaggio' | 'gruppo.voto';
+      groupId: GroupId;
+    }
+);
+
+export type RegistrazioneInAttesa = RegistrazioneVocale & {
+  id: string;
+  creatoIl: number;
+} & (
+    | { kind: 'contatto.registrazione'; contattoId: TacitusId }
+    | { kind: 'gruppo.registrazione'; groupId: GroupId }
+  );
+
+export const isQueuedRecording = (
+  item: OutboxItem,
+): item is RegistrazioneInAttesa =>
+  item.kind === 'contatto.registrazione' ||
+  item.kind === 'gruppo.registrazione';
+
 export type OutboxItem =
+  | RegistrazioneInAttesa
+  | AggiornamentoInAttesa
   | {
       id: string;
       kind: 'contatto.messaggio';
@@ -142,6 +172,7 @@ export type PersistedChatArchiviate = {
 };
 
 export type PersistedState = {
+  preferenzeChat?: PreferenzeChat;
   album?: PreferenzeAlbum;
   chatArchiviate?: PersistedChatArchiviate;
   chatFissate?: PersistedChatFissate;

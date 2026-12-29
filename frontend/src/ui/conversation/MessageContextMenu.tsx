@@ -12,6 +12,7 @@ import { ChevronDown, Copy, Pin, PinOff, Reply } from 'lucide-react';
 import type { MessaggioGruppo } from '../../domain/gruppi';
 import {
   estrattoRisposta,
+  isEditableMessage,
   type Messaggio,
   type RiferimentoRisposta,
 } from '../../domain/messaggi';
@@ -26,6 +27,8 @@ import { formatMessageTime } from './formatMessageTime';
 import { EMOJI_DATA_SOURCE } from '../emoji/emoji';
 import { Button } from '../kit/Button';
 import EmojiPicker from '../kit/EmojiPicker';
+import { ExtraMessageActions } from './MessageActions';
+import type { MessageActions } from './useMessageActions';
 import ReplyQuote from './ReplyQuote';
 import type { MessageContextTarget } from './useMessageContextTrigger';
 
@@ -102,6 +105,7 @@ const ReactionBar = ({
 );
 
 type MessageContextMenuProps = {
+  actions?: ReturnType<MessageActions['menu']>;
   target: MessageContextTarget | undefined;
   message: Messaggio | MessaggioGruppo | undefined;
   senderLabel?: string;
@@ -121,6 +125,7 @@ type MessageContextMenuProps = {
 };
 
 const MessageContextMenu = ({
+  actions,
   albumImages,
   clickedPhotoIndex,
   isPinned,
@@ -346,6 +351,13 @@ const MessageContextMenu = ({
         <Reply size={18} aria-hidden="true" />
         <span>Rispondi</span>
       </Button>
+      {actions && (
+        <ExtraMessageActions
+          actions={actions}
+          canEdit={isEditableMessage(message)}
+          close={onClose}
+        />
+      )}
       {copyableImageSrc && (
         <Button
           type="button"
@@ -450,6 +462,7 @@ const MessageContextMenu = ({
         {pickerPanel}
         <div className="message-context-preview">
           <article
+            data-private
             className={`message ${message.direzione === 'ricevuto' ? 'incoming' : 'outgoing'}`}
             data-selectable="true">
             {senderLabel && senderId && (

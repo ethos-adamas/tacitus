@@ -24,6 +24,7 @@ type AlbumState = {
   offerte: Record<TacitusId, { id: string; count: number }>;
   offerteFile: Record<TacitusId, { id: string; name: string; size: number }>;
   progresso: Record<AlbumScopeId, string>;
+  sospesi?: Record<AlbumScopeId, boolean>;
 };
 const initialState: AlbumState = {
   preferenze: { abilitate: true, contatti: {} },
@@ -109,10 +110,18 @@ const albumSlice = createSlice({
     },
     progressoAlbumCambiato: (
       state,
-      { payload }: PayloadAction<{ tacitusId: AlbumScopeId; testo?: string }>,
+      {
+        payload,
+      }: PayloadAction<{
+        tacitusId: AlbumScopeId;
+        testo?: string;
+        paused?: boolean;
+      }>,
     ) => {
       if (payload.testo) state.progresso[payload.tacitusId] = payload.testo;
       else delete state.progresso[payload.tacitusId];
+      if (payload.paused) (state.sospesi ??= {})[payload.tacitusId] = true;
+      else if (state.sospesi) delete state.sospesi[payload.tacitusId];
     },
   },
   extraReducers: builder => {
@@ -125,10 +134,12 @@ const albumSlice = createSlice({
       delete state.offerte[payload];
       delete state.offerteFile[payload];
       delete state.progresso[payload];
+      if (state.sospesi) delete state.sospesi[payload];
     };
     const removeGroup = (state: AlbumState, groupId: GroupId) => {
       delete state.anteprime[groupId];
       delete state.progresso[groupId];
+      if (state.sospesi) delete state.sospesi[groupId];
     };
     builder
       .addCase(contattoRimosso, removeContact)

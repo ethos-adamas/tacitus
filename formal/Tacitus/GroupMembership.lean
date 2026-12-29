@@ -3,12 +3,12 @@ import Tacitus.Constants
 /-!
 # Tacitus Group Membership Certificates, Monotonic Revocations & Sender Key Secrecy
 
-Models creator-signed group membership certificates, revocations, terminal dissolution,
+The original V5 subsystem models creator-signed certificates before delegation, terminal dissolution,
 online presence coherence, and post-removal Sender Key epoch rotation
 (`protocol/src/groups.rs` and `backend/src/application/relay/stato/gruppi/`).
 
 Proves:
-1. `creator_only_authority`: Non-creators cannot issue valid membership, revocation,
+1. `creator_only_authority`: Before delegation non-creators cannot issue valid membership, revocation,
    or dissolution certificates.
 2. `peer_membership_requires_creator_cert`: No peer enters the active roster without
    a valid creator-signed certificate whose epoch strictly exceeds any revocation epoch.
@@ -573,5 +573,90 @@ theorem removed_member_post_rotation_secrecy
     subst hEq
     refine ⟨Nat.lt_succ_self _, ?_⟩
     simp [hRemoved]
+
+/-! ## Delegated V5 groups
+
+After the first signed role change, admission certificates are immutable records.
+Rejoining checks the original admission. The current owner controls roles and
+dissolution independently of who signed an admission. An administrator's grant
+is bound to the membership epoch and never passes to a later admission.
+-/
+
+structure Roles where
+  owner : PeerId
+  revision : Nat
+  grants : PeerId → Option Epoch
+
+inductive RoleAction
+  | promote
+  | demote
+  | transfer
+  deriving DecidableEq
+
+structure RoleChange where
+  groupId : GroupId
+  signer : PeerId
+  target : PeerId
+  memberEpoch : Epoch
+  revision : Nat
+  action : RoleAction
+  sigValid : Bool
+
+def admin (g : GroupState) (r : Roles) (p : PeerId) : Bool :=
+  match g.members p with
+  | some e => decide (r.grants p = some e)
+  | none => false
+
+def canRemove (g : GroupState) (r : Roles) (sender target : PeerId) : Bool :=
+  !g.dissolved && decide (target ≠ r.owner) && decide (target ≠ sender) &&
+  (decide (sender = r.owner) || (admin g r sender && !admin g r target && (g.members target).isSome))
+
+def applyRoleChange (g : GroupState) (r : Roles) (c : RoleChange) : Option Roles :=
+  if !g.dissolved && c.sigValid && decide (g.groupId = c.groupId) &&
+      decide (c.signer = r.owner) && (g.members r.owner).isSome &&
+      decide (c.target ≠ r.owner) && decide (g.members c.target = some c.memberEpoch) &&
+      decide (c.revision = r.revision + 1) && decide (c.revision ≤ MASSIMI_CAMBI_RUOLO) &&
+      (decide (c.action = .transfer) || decide (admin g r c.target = decide (c.action = .demote)))
+  then
+    some {
+      owner := if c.action = .transfer then c.target else r.owner
+      revision := c.revision
+      grants := fun p => if p = c.target then
+                (if c.action = .promote then some c.memberEpoch else none)
+              else r.grants p }
+  else none
+
+theorem owner_only_roles (g : GroupState) (r : Roles) (c : RoleChange)
+    (h : c.signer ≠ r.owner) : applyRoleChange g r c = none := by
+  simp [applyRoleChange, h]
+
+theorem stale_revision_rejected (g : GroupState) (r : Roles) (c : RoleChange)
+    (h : c.revision ≤ r.revision) : applyRoleChange g r c = none := by
+  have hn : c.revision ≠ r.revision + 1 := by omega
+  simp [applyRoleChange, hn]
+
+theorem transfer_changes_authority (g : GroupState) (r r' : Roles) (c : RoleChange)
+    (ht : c.action = .transfer) (h : applyRoleChange g r c = some r') :
+    r'.owner = c.target ∧ r'.grants c.target = none ∧ r'.revision = c.revision := by
+  unfold applyRoleChange at h
+  split at h
+  · injection h with he
+    subst r'
+    simp [ht]
+  · cases h
+
+theorem owner_is_protected (g : GroupState) (r : Roles) (sender : PeerId) :
+    canRemove g r sender r.owner = false := by
+  simp [canRemove]
+
+theorem admins_cannot_remove_each_other (g : GroupState) (r : Roles) (sender target : PeerId)
+    (hn : sender ≠ r.owner) (ha : admin g r target = true) :
+    canRemove g r sender target = false := by
+  simp [canRemove, hn, ha]
+
+theorem readmission_drops_grant (g : GroupState) (r : Roles) (p : PeerId) (old fresh : Epoch)
+    (ha : r.grants p = some old) (hm : g.members p = some fresh) (hn : old < fresh) :
+    admin g r p = false := by
+  simp [admin, hm, ha, Nat.ne_of_lt hn]
 
 end Tacitus.GroupMembership

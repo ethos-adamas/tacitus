@@ -517,7 +517,10 @@ async fn esegui_actor_sessione(
                                         continue;
                                     }
                                 };
-                                let comando = match comando(other, &sessione, &mut limiti, &mut riconnessioni_sincronizzate) {
+                                let comando = match comando(
+                                    other, &sessione, &tacitus_id, relay.store(), &mut limiti,
+                                    &mut riconnessioni_sincronizzate,
+                                ).await {
                                     Ok(comando) => comando,
                                     Err(errore) => {
                                         metriche.registra_errore(CodiceErrore::from(errore));
@@ -545,9 +548,11 @@ async fn esegui_actor_sessione(
     }
 }
 
-fn comando(
+async fn comando(
     frame: FrameClient,
     sessione: &SessionId,
+    tacitus_id: &TacitusId,
+    archivio: &SqliteStore,
     limiti: &mut LimitiConnessione,
     riconnessioni_sincronizzate: &mut HashSet<TacitusId>,
 ) -> Result<ComandoRelay, ErroreRelay> {
@@ -781,6 +786,25 @@ fn comando(
                 richiesta,
                 group_id,
                 accettato,
+            })
+        }
+        FrameClient::AggiornaRuoloGruppo {
+            richiesta,
+            group_id,
+            modifica,
+        } => {
+            limiti.gruppo(ora)?;
+            let modifica = super::verifica_pq::preverifica_ruolo_gruppo(
+                archivio.clone(),
+                tacitus_id.clone(),
+                group_id,
+                modifica,
+            )
+            .await?;
+            Ok(ComandoRelay::AggiornaRuoloGruppo {
+                sessione: sessione.clone(),
+                richiesta,
+                modifica,
             })
         }
         FrameClient::RimuoviMembroGruppo {

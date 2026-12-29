@@ -1470,6 +1470,12 @@ describe('CallStage & useChiamate', () => {
         name: 'Opzioni riquadro di Bob',
       });
       expect(stage.contains(menu)).toBe(true);
+      // A theme change can restore the scroll position of the sibling history.
+      const history = document.createElement('div');
+      stage.after(history);
+      fireEvent.scroll(history);
+      history.remove();
+      expect(menu.isConnected).toBe(true);
       const adaptItem = within(menu).getByRole('menuitem', {
         name: 'Adatta al riquadro',
       });

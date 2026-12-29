@@ -23,7 +23,13 @@ import {
   type MuteGruppo,
   type RevocaGruppo,
 } from '../../domain/gruppi';
+import {
+  MAX_GROUP_ROLE_CHANGES,
+  type RuoliGruppo,
+} from '../../domain/ruoliGruppo';
 import { parseNickname } from '../../domain/identitaLocale';
+import { conDatiPersonali } from '../../domain/messaggiSalvati';
+import { parseSondaggioSalvato } from '../../domain/sondaggi';
 import {
   isValidFileMimeType,
   isValidFileName,
@@ -34,6 +40,7 @@ import {
   MAX_FILE_BYTES,
   MAX_PINNED_MESSAGES_PER_CHAT,
   parseMessaggioVocale,
+  parseRegistrazioneVocale,
   type AllegatoFile,
   type ContattoCondiviso,
   type Messaggio,
@@ -53,7 +60,7 @@ import type {
   PersistedState,
   PreferenzeAlbum,
 } from '../../domain/persistenza';
-import type { SceltaTema } from '../../domain/preferenze';
+import type { PreferenzeChat, SceltaTema } from '../../domain/preferenze';
 import {
   parseNicknameContestoGruppo,
   parseNicknameLocale,
@@ -307,6 +314,14 @@ const parseReactions = (
   return result;
 };
 
+const unreadReactionCount = (value: unknown, total: number) => {
+  if (value === undefined) return {};
+  const count = number(value);
+  if (!Number.isInteger(count) || count < 0 || count > total)
+    return invalidData();
+  return { reazioniNelContatore: count };
+};
+
 const parseUnreadReactions = (value: unknown): string[] | undefined => {
   if (value === undefined) return undefined;
   if (!Array.isArray(value)) return invalidData();
@@ -393,10 +408,16 @@ const parseMessage = (value: unknown): Messaggio => {
   const rispostaA = parseReplyReference(item.rispostaA);
   const reazioni = parseReactions(item.reazioni);
   return {
+    ...(item.modificatoIl !== undefined
+      ? { modificatoIl: positiveInteger(item.modificatoIl) }
+      : {}),
     ...(album ? { album } : {}),
     ...(file ? { file } : {}),
     ...(contattoCondiviso ? { contattoCondiviso } : {}),
     ...(vocale ? { vocale } : {}),
+    ...(vocale && direzione === 'ricevuto' && item.vocaleAscoltato === true
+      ? { vocaleAscoltato: true as const }
+      : {}),
     ...(rispostaA ? { rispostaA } : {}),
     ...(reazioni ? { reazioni } : {}),
     id: string(item.id),
@@ -423,6 +444,7 @@ const parseConversation = (
     bozza: string(value.bozza),
     messaggi: value.messaggi.map(parseMessage),
     nonLetti,
+    ...unreadReactionCount(value.reazioniNelContatore, nonLetti),
     ...(reazioniNonLette ? { reazioniNonLette } : {}),
     ...(messaggiFissati ? { messaggiFissati } : {}),
   };
@@ -562,6 +584,9 @@ const parseGroupCertificate = (
     };
   }
   return {
+    ...(item.fondatoreId !== undefined
+      ? { fondatoreId: parseTacitusIdStrict(item.fondatoreId) }
+      : {}),
     creatoreNickname: nonEmptyString(item.creatoreNickname),
     ...(item.creatoreIdentityNickname !== undefined
       ? {
@@ -615,9 +640,50 @@ const parseGroupRevocation = (
     return invalidData();
   }
   return {
+    ...(value.firmatarioId !== undefined
+      ? { firmatarioId: parseTacitusIdStrict(value.firmatarioId) }
+      : {}),
     targetId,
     epoca: positiveInteger(value.epoca),
     firma: parseBase64UrlLengths(value.firma, [HYBRID_SIGNATURE_BYTES]),
+  };
+};
+
+const parseGroupRoles = (raw: unknown): RuoliGruppo => {
+  const value = record(raw);
+  const revisione = positiveInteger(value.revisione);
+  const proprietarioId = parseTacitusIdStrict(value.proprietarioId);
+  const documenti = entriesByTacitusId(value.documenti, (doc, id) => {
+    if (parseTacitusIdStrict(doc.id) !== id) return invalidData();
+    return {
+      id,
+      nickname: nonEmptyString(doc.nickname),
+      publicKey: parseBase64UrlLengths(doc.publicKey, [
+        HYBRID_PUBLIC_KEY_BYTES,
+      ]),
+    };
+  });
+  if (
+    revisione > MAX_GROUP_ROLE_CHANGES ||
+    !documenti[proprietarioId] ||
+    Object.keys(documenti).length > revisione + 1
+  )
+    return invalidData();
+  const epoche = (entries: unknown) => {
+    const result: Record<TacitusId, number> = {};
+    for (const [key, epoch] of Object.entries(record(entries))) {
+      const id = parseTacitusIdStrict(key);
+      if (!documenti[id]) return invalidData();
+      result[id] = positiveInteger(epoch);
+    }
+    return result;
+  };
+  return {
+    revisione,
+    proprietarioId,
+    documenti,
+    amministratori: epoche(value.amministratori),
+    ultimeEpoche: epoche(value.ultimeEpoche),
   };
 };
 
@@ -641,33 +707,34 @@ const parseGroupMute = (value: unknown): MuteGruppo | undefined => {
   return until;
 };
 
+const parseSavedMessage = (value: unknown): Messaggio => {
+  const message = parseMessage(value);
+  const item = record(value);
+  return conDatiPersonali(message, item) ?? invalidData();
+};
+
 const parseGroupMessage = (value: unknown): MessaggioGruppo => {
   const item = record(value);
-  const direzione = item.direzione;
-  if (direzione !== 'ricevuto' && direzione !== 'inviato') {
-    return invalidData();
+  const message = parseMessage(value);
+  if (item.sondaggio !== undefined) {
+    const poll = parseSondaggioSalvato(message.testo, item.sondaggio);
+    if (
+      !poll ||
+      message.album ||
+      message.file ||
+      message.vocale ||
+      message.contattoCondiviso ||
+      message.modificatoIl
+    )
+      return invalidData();
+    message.sondaggio = poll;
   }
-  const album = parseAlbumMeta(item.album);
-  const file = parseFileMeta(item.file);
-  const contattoCondiviso = parseSharedContactMeta(item.contattoCondiviso);
-  const vocale = parseVoiceMeta(item.vocale);
-  const rispostaA = parseReplyReference(item.rispostaA);
-  const reazioni = parseReactions(item.reazioni);
   const menzioni = parseGroupMentions(item.menzioni);
   return {
-    ...(album ? { album } : {}),
-    ...(file ? { file } : {}),
-    ...(contattoCondiviso ? { contattoCondiviso } : {}),
-    ...(vocale ? { vocale } : {}),
-    ...(rispostaA ? { rispostaA } : {}),
-    ...(reazioni ? { reazioni } : {}),
+    ...message,
     ...(menzioni ? { menzioni } : {}),
-    id: string(item.id),
     mittenteId: parseTacitusId(string(item.mittenteId)),
     mittenteNickname: nonEmptyString(item.mittenteNickname),
-    direzione,
-    testo: string(item.testo),
-    creatoIl: positiveInteger(item.creatoIl),
   };
 };
 
@@ -702,6 +769,9 @@ const parseGroup = (
       value.certificatoMembro,
       stato !== 'attivo',
     ),
+    ...(value.ruoli !== undefined
+      ? { ruoli: parseGroupRoles(value.ruoli) }
+      : {}),
     membri: entriesByTacitusId(value.membri, parseGroupMember),
     invitatiInAttesa: entriesByTacitusId(
       value.invitatiInAttesa ?? {},
@@ -711,6 +781,7 @@ const parseGroup = (
     messaggi: value.messaggi.map(parseGroupMessage),
     bozza: string(value.bozza),
     nonLetti,
+    ...unreadReactionCount(value.reazioniNelContatore, nonLetti),
     ...(reazioniNonLette ? { reazioniNonLette } : {}),
     ...(messaggiFissati ? { messaggiFissati } : {}),
     ...(silenziatoFinoA !== undefined ? { silenziatoFinoA } : {}),
@@ -820,7 +891,7 @@ const parsePersistedSavedMessages = (
   const messaggiFissati = parsePinnedMessages(item.messaggiFissati);
   return {
     bozza: string(item.bozza),
-    messaggi: item.messaggi.map(parseMessage),
+    messaggi: item.messaggi.map(parseSavedMessage),
     ...(messaggiFissati ? { messaggiFissati } : {}),
   };
 };
@@ -900,6 +971,52 @@ const parseOutboxItem = (value: unknown): OutboxItem => {
   const item = record(value);
   const id = nonEmptyString(item.id);
   const creatoIl = positiveInteger(item.creatoIl);
+  if (
+    item.kind === 'contatto.modifica' ||
+    item.kind === 'gruppo.modifica' ||
+    item.kind === 'gruppo.sondaggio' ||
+    item.kind === 'gruppo.voto'
+  ) {
+    const messageId = string(item.messageId);
+    if (!isValidPinTargetMessageId(messageId)) return invalidData();
+    return item.kind === 'contatto.modifica'
+      ? {
+          id,
+          kind: item.kind,
+          contattoId: parseTacitusIdStrict(item.contattoId),
+          messageId,
+          creatoIl,
+        }
+      : {
+          id,
+          kind: item.kind,
+          groupId: parseGroupIdStrict(item.groupId),
+          messageId,
+          creatoIl,
+        };
+  }
+  if (
+    item.kind === 'contatto.registrazione' ||
+    item.kind === 'gruppo.registrazione'
+  ) {
+    const recording = parseRegistrazioneVocale(item);
+    if (!recording || !/^[A-Za-z0-9_-]{22}$/.test(id)) return invalidData();
+    return item.kind === 'contatto.registrazione'
+      ? {
+          id,
+          creatoIl,
+          ...recording,
+          kind: item.kind,
+          contattoId: parseTacitusIdStrict(item.contattoId),
+        }
+      : {
+          id,
+          creatoIl,
+          ...recording,
+          kind: item.kind,
+          groupId: parseGroupIdStrict(item.groupId),
+        };
+  }
   if (item.kind === 'contatto.messaggio') {
     const rispostaA = parseReplyReference(item.rispostaA);
     const contattoCondiviso = parseSharedContactMeta(item.contattoCondiviso);
@@ -1057,7 +1174,7 @@ const parseSyncOperation = (value: unknown): OperazioneSync => {
     case 'messaggio.salvato':
       return {
         kind: 'messaggio.salvato',
-        messaggio: parseMessage(op.messaggio),
+        messaggio: parseSavedMessage(op.messaggio),
       };
     case 'reazione.imposta': {
       const scopeKind = op.scopeKind;
@@ -1388,6 +1505,25 @@ const parsePersistedDeviceSyncState = (
   };
 };
 
+const parsePreferenzeChat = (raw: unknown): PreferenzeChat => {
+  const item = record(raw);
+  if (
+    typeof item.ultraPrivacy !== 'boolean' ||
+    typeof item.anteprimaUltimoMessaggio !== 'boolean'
+  )
+    return invalidData();
+  const silenziaContatti: PreferenzeChat['silenziaContatti'] = {};
+  for (const [id, value] of Object.entries(record(item.silenziaContatti))) {
+    silenziaContatti[parseTacitusIdStrict(id)] =
+      value === 'sempre' ? value : positiveInteger(value);
+  }
+  return {
+    ultraPrivacy: item.ultraPrivacy,
+    anteprimaUltimoMessaggio: item.anteprimaUltimoMessaggio,
+    silenziaContatti,
+  };
+};
+
 export const parsePersistedState = (value: unknown): PersistedState => {
   const snapshot = record(value);
   const conversazioni = record(snapshot.conversazioni);
@@ -1424,6 +1560,9 @@ export const parsePersistedState = (value: unknown): PersistedState => {
   return {
     ...(snapshot.album !== undefined
       ? { album: parseAlbumPreferences(snapshot.album) }
+      : {}),
+    ...(snapshot.preferenzeChat !== undefined
+      ? { preferenzeChat: parsePreferenzeChat(snapshot.preferenzeChat) }
       : {}),
     ...(snapshot.chatArchiviate !== undefined
       ? {

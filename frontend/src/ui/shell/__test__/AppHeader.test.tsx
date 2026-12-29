@@ -201,7 +201,7 @@ it('mantiene il brand visibile e raccoglie ID, azioni e versione pulita nelle im
   expect(screen.queryByText(/ethos-adamas/i)).toBeNull();
 });
 
-it('mostra due checkbox senza testo di aiuto ridondante nello stato predefinito', () => {
+it('mostra le opzioni senza testo di aiuto ridondante nello stato predefinito', () => {
   // Given
   renderHeader();
 
@@ -829,4 +829,24 @@ it('mostra il puntino non letto sul pulsante Impostazioni quando la barra latera
   const settingsButton = screen.getByLabelText('Impostazioni', { exact: true });
   expect(settingsButton.classList.contains('changelog-trigger')).toBe(false);
   expect(settingsButton.querySelector('.changelog-unread-dot')).not.toBeNull();
+});
+
+it('attiva Ultra Privacy e anteprime separatamente solo su richiesta', () => {
+  // Given
+  renderHeader();
+  const privacy = screen.getByRole('checkbox', { name: 'Ultra Privacy' });
+  const preview = screen.getByRole('checkbox', {
+    name: 'Anteprima ultimo messaggio',
+  });
+  expect(privacy.getAttribute('aria-checked')).toBe('false');
+  expect(preview.getAttribute('aria-checked')).toBe('false');
+
+  // When
+  fireEvent.click(privacy);
+  fireEvent.click(preview);
+  fireEvent.click(privacy);
+
+  // Then
+  expect(privacy.getAttribute('aria-checked')).toBe('false');
+  expect(preview.getAttribute('aria-checked')).toBe('true');
 });

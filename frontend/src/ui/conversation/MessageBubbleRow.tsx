@@ -1,5 +1,6 @@
+import type { ReactNode } from 'react';
 import { memo } from 'react';
-import { PenLine, Pin } from 'lucide-react';
+import { CheckCircle2, Circle, PenLine, Pin } from 'lucide-react';
 import { loadAndDecryptVoiceMessage } from '../../application/media/voiceMessaging';
 import type { GroupId, MessaggioGruppo } from '../../domain/gruppi';
 import type { Messaggio, MessaggioVocale } from '../../domain/messaggi';
@@ -7,6 +8,7 @@ import type { TacitusId } from '../../domain/tacitusId';
 import { leggiIdentitaLocale } from '../../infrastructure/identity/identitaLocaleCorrente';
 import type { SearchMatchRange } from '../../infrastructure/search/messageSearchIndex';
 import { AlbumGallery } from './Album';
+import { PollBubble } from './PollBubble';
 import { FileAttachmentCard } from './FileAttachment';
 import { formatMessageTime } from './formatMessageTime';
 import HighlightedText from './HighlightedText';
@@ -16,8 +18,11 @@ import { SharedContactCard } from './SharedContactCard';
 import type { MessageBubbleHandlers } from './useConversationTimeline';
 import { VoiceMessagePlayer } from './VoiceMessagePlayer';
 
-const loadVoiceAudioBytes = (vocale: MessaggioVocale): Promise<Uint8Array> =>
-  loadAndDecryptVoiceMessage(leggiIdentitaLocale(), vocale);
+const loadVoiceAudioBytes = (
+  vocale: MessaggioVocale,
+  scopeId?: string,
+): Promise<Uint8Array> =>
+  loadAndDecryptVoiceMessage(leggiIdentitaLocale(), vocale, { scopeId });
 
 export type MessageBubbleRowProps = {
   message: Messaggio | MessaggioGruppo;
@@ -29,6 +34,11 @@ export type MessageBubbleRowProps = {
   replyAuthor?: string;
   defaultReplyAuthor: string;
   showTimestamp: boolean;
+  dayLabel?: string;
+  firstUnread?: boolean;
+  note?: ReactNode;
+  selected?: boolean;
+  onSelect?: (messageId: string) => void;
   pinned?: boolean;
   highlighted: boolean;
   highlightRanges?: readonly SearchMatchRange[];
@@ -42,6 +52,11 @@ export type MessageBubbleRowProps = {
 // Memoized: keystrokes and newly appended messages must not re-render existing rows.
 export const MessageBubbleRow = memo(
   ({
+    dayLabel,
+    firstUnread,
+    note,
+    selected,
+    onSelect,
     defaultReplyAuthor,
     handlers,
     highlighted,
@@ -59,96 +74,146 @@ export const MessageBubbleRow = memo(
     senderName,
     senderOriginalNickname,
     showTimestamp,
-  }: MessageBubbleRowProps) => (
-    <article
-      data-message-id={message.id}
-      className={`message ${message.direzione === 'ricevuto' ? 'incoming' : 'outgoing'}${highlighted ? ' message-highlighted' : ''}`}
-      onContextMenu={handlers.onContextMenu}
-      onDoubleClick={handlers.onDoubleClick}
-      onPointerDown={handlers.onPointerDown}
-      onPointerMove={handlers.onPointerMove}
-      onPointerUp={handlers.onPointerUp}
-      onPointerCancel={handlers.onPointerCancel}>
-      {senderName !== undefined && (
-        <span
-          className="group-message-sender"
-          data-field={senderField}
-          title={
-            senderOriginalNickname
-              ? `${senderName} (originale: ${senderOriginalNickname})`
-              : undefined
-          }>
-          <span className="group-message-sender-name">{senderName}</span>
-          {senderOriginalNickname && (
-            <PenLine
-              size={11}
-              className="contact-renamed-icon"
-              aria-hidden="true"
+  }: MessageBubbleRowProps) => {
+    const handleSelect = () => onSelect?.(message.id);
+    return (
+      <>
+        {dayLabel && <div className="conversation-day">{dayLabel}</div>}
+        {firstUnread && (
+          <div
+            className="conversation-unread"
+            role="separator"
+            aria-label="Messaggi non letti">
+            Messaggi non letti
+          </div>
+        )}
+        <article
+          data-private
+          data-message-id={message.id}
+          className={`message ${selected ? 'message-selected ' : ''}${message.direzione === 'ricevuto' ? 'incoming' : 'outgoing'}${highlighted ? ' message-highlighted' : ''}`}
+          onContextMenu={handlers.onContextMenu}
+          onDoubleClick={handlers.onDoubleClick}
+          onPointerDown={handlers.onPointerDown}
+          onPointerMove={handlers.onPointerMove}
+          onPointerUp={handlers.onPointerUp}
+          onPointerCancel={handlers.onPointerCancel}>
+          {onSelect && (
+            <button
+              className="message-selection"
+              type="button"
+              aria-label="Seleziona messaggio"
+              aria-pressed={selected}
+              onClick={handleSelect}>
+              {selected ? <CheckCircle2 size={20} /> : <Circle size={20} />}
+            </button>
+          )}
+          {senderName !== undefined && (
+            <span
+              className="group-message-sender"
+              data-field={senderField}
+              title={
+                senderOriginalNickname
+                  ? `${senderName} (originale: ${senderOriginalNickname})`
+                  : undefined
+              }>
+              <span className="group-message-sender-name">{senderName}</span>
+              {senderOriginalNickname && (
+                <PenLine
+                  size={11}
+                  className="contact-renamed-icon"
+                  aria-hidden="true"
+                />
+              )}
+            </span>
+          )}
+          {message.rispostaA && (
+            <ReplyQuote
+              replyTo={message.rispostaA}
+              authorName={replyAuthor ?? defaultReplyAuthor}
+              onJump={handlers.onJumpToMessage}
             />
           )}
-        </span>
-      )}
-      {message.rispostaA && (
-        <ReplyQuote
-          replyTo={message.rispostaA}
-          authorName={replyAuthor ?? defaultReplyAuthor}
-          onJump={handlers.onJumpToMessage}
-        />
-      )}
-      {message.album ? (
-        <AlbumGallery
-          key={`${scopeId}-${message.album.id}`}
-          tacitusId={scopeId}
-          id={message.album.id}
-          onLoaded={handlers.onAlbumLoaded}
-          onOpen={handlers.onOpenPhoto}
-        />
-      ) : message.file ? (
-        <FileAttachmentCard scopeId={scopeId} file={message.file} />
-      ) : message.contattoCondiviso ? (
-        <SharedContactCard contatto={message.contattoCondiviso} />
-      ) : message.vocale ? (
-        <VoiceMessagePlayer
-          vocale={message.vocale}
-          direction={message.direzione}
-          loadAudioBytes={loadVoiceAudioBytes}
-        />
-      ) : (
-        <p>
-          <HighlightedText
-            text={message.testo}
-            ranges={highlightRanges}
-            mentionNicknames={mentionNicknames}
-            selfNickname={selfNickname}
+          {message.sondaggio && 'mittenteId' in message ? (
+            <PollBubble
+              message={message}
+              groupId={scopeId as GroupId}
+              ownId={ownId}
+              disabled={reactionsDisabled}
+            />
+          ) : message.album ? (
+            <AlbumGallery
+              key={`${scopeId}-${message.album.id}`}
+              tacitusId={scopeId}
+              id={message.album.id}
+              onLoaded={handlers.onAlbumLoaded}
+              onOpen={handlers.onOpenPhoto}
+            />
+          ) : message.file ? (
+            <FileAttachmentCard scopeId={scopeId} file={message.file} />
+          ) : message.contattoCondiviso ? (
+            <SharedContactCard contatto={message.contattoCondiviso} />
+          ) : message.vocale ? (
+            <VoiceMessagePlayer
+              scopeId={scopeId}
+              messageId={message.id}
+              group={'mittenteId' in message}
+              unheard={
+                message.direzione === 'ricevuto' && !message.vocaleAscoltato
+              }
+              vocale={message.vocale}
+              direction={message.direzione}
+              loadAudioBytes={loadVoiceAudioBytes}
+            />
+          ) : (
+            <p>
+              <HighlightedText
+                formatted
+                text={message.testo}
+                ranges={highlightRanges}
+                mentionNicknames={mentionNicknames}
+                selfNickname={selfNickname}
+              />
+            </p>
+          )}
+          {(message.album || message.file) && message.testo && (
+            <p>
+              <HighlightedText
+                formatted
+                text={message.testo}
+                ranges={highlightRanges}
+              />
+            </p>
+          )}
+          {note}
+          <MessageReactions
+            messageId={message.id}
+            reactions={message.reazioni}
+            ownId={ownId}
+            disabled={reactionsDisabled}
+            resolveAuthorName={resolveReactionAuthorName}
+            onToggle={handlers.onToggleReaction}
           />
-        </p>
-      )}
-      <MessageReactions
-        messageId={message.id}
-        reactions={message.reazioni}
-        ownId={ownId}
-        disabled={reactionsDisabled}
-        resolveAuthorName={resolveReactionAuthorName}
-        onToggle={handlers.onToggleReaction}
-      />
-      {(showTimestamp || pinned) && (
-        <div className="message-meta">
-          {pinned && (
-            <Pin
-              size={11}
-              className="message-pin-indicator"
-              aria-label="Messaggio fissato"
-            />
+          {(showTimestamp || pinned || message.modificatoIl !== undefined) && (
+            <div className="message-meta">
+              {message.modificatoIl !== undefined && <span>modificato</span>}
+              {pinned && (
+                <Pin
+                  size={11}
+                  className="message-pin-indicator"
+                  aria-label="Messaggio fissato"
+                />
+              )}
+              {showTimestamp && (
+                <time dateTime={new Date(message.creatoIl).toISOString()}>
+                  {formatMessageTime(message.creatoIl)}
+                </time>
+              )}
+            </div>
           )}
-          {showTimestamp && (
-            <time dateTime={new Date(message.creatoIl).toISOString()}>
-              {formatMessageTime(message.creatoIl)}
-            </time>
-          )}
-        </div>
-      )}
-    </article>
-  ),
+        </article>
+      </>
+    );
+  },
 );
 
 export default MessageBubbleRow;

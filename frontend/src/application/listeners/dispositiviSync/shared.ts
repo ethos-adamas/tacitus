@@ -45,6 +45,8 @@ export type AssetSyncEnvelope = Extract<
     kind:
       | 'sync.asset_blob'
       | 'sync.asset_request'
+      | 'sync.asset_check'
+      | 'sync.asset_status'
       | 'sync.asset_meta'
       | 'sync.asset_chunk'
       | 'sync.asset_ack';

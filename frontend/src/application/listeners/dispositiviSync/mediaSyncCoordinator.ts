@@ -1,3 +1,4 @@
+import { createAssetAvailability } from './assetAvailability';
 import type { UnknownAction } from '@reduxjs/toolkit';
 import type { GroupId, MessaggioGruppo } from '../../../domain/gruppi';
 import {
@@ -9,7 +10,7 @@ import {
   type MessaggioVocale,
 } from '../../../domain/messaggi';
 import type { TacitusId } from '../../../domain/tacitusId';
-import { validateWebP } from '../../../infrastructure/album/album';
+import { decodeAlbumDataUrl } from '../../../infrastructure/album/albumDataUrl';
 import {
   fromBase64Url,
   toBase64Url,
@@ -62,7 +63,6 @@ const MAX_INCOMING_ASSET_TRANSFERS = 8;
 const MAX_BACKGROUND_CONCURRENCY = 2;
 const MAX_CACHED_SYNC_BLOBS = 128;
 const MAX_ANNOUNCED_ASSETS = 500;
-const WEBP_DATA_URL_PREFIX = 'data:image/webp;base64,';
 
 type LocalAssetPayload = {
   bytes: Uint8Array;
@@ -121,20 +121,6 @@ const makeAssetKey = (
   assetId: string,
 ): string => `${assetKind}:${scopeId}:${assetId}`;
 
-const decodeAlbumDataUrl = (dataUrl: string): Uint8Array => {
-  if (!dataUrl.startsWith(WEBP_DATA_URL_PREFIX)) {
-    throw new Error('Album locale non valido.');
-  }
-  const base64 = dataUrl.slice(WEBP_DATA_URL_PREFIX.length);
-  const base64Url = base64
-    .replace(/\+/g, '-')
-    .replace(/\//g, '_')
-    .replace(/=+$/g, '');
-  const bytes = fromBase64Url(base64Url);
-  validateWebP(bytes);
-  return bytes;
-};
-
 const rememberBounded = (set: Set<string>, key: string, max: number): void => {
   if (set.has(key)) return;
   if (set.size >= max) {
@@ -185,6 +171,8 @@ const resolveFileMetaFallback = (
 export const createMediaSyncCoordinator = (
   ctx: DispositiviSyncContext,
 ): MediaSyncCoordinatorHandle => {
+  const availability = createAssetAvailability(ctx);
+  const checking = new Set<string>();
   const announcedAssets = new Set<string>();
   const inFlightAnnounces = new Set<string>();
   const inFlightDownloads = new Set<string>();
@@ -861,6 +849,42 @@ export const createMediaSyncCoordinator = (
         );
         return;
       }
+      case 'sync.asset_status':
+        availability.receive(
+          fromDeviceId,
+          envelope.requestId,
+          envelope.available,
+        );
+        return;
+      case 'sync.asset_check': {
+        const identity = ctx.ports.getIdentity();
+        if (
+          !identity ||
+          checking.has(fromDeviceId) ||
+          !getOnlineSiblingDevices(getState() as RootState).some(
+            peer => peer.deviceId === fromDeviceId,
+          )
+        )
+          return;
+        checking.add(fromDeviceId);
+        try {
+          const available = await hasLocalAsset(
+            identity,
+            envelope.assetKind,
+            envelope.scopeId,
+            envelope.assetId,
+          );
+          if (ctx.ports.getIdentity() === identity)
+            await sendEncryptedEnvelope(ctx, fromDeviceId, {
+              kind: 'sync.asset_status',
+              requestId: envelope.requestId,
+              available,
+            });
+        } finally {
+          checking.delete(fromDeviceId);
+        }
+        return;
+      }
       case 'sync.asset_request': {
         void serveAssetRequest(fromDeviceId, envelope);
         return;
@@ -963,6 +987,7 @@ export const createMediaSyncCoordinator = (
   };
 
   const onPeerDisconnected = (peerDeviceId: string): void => {
+    availability.cancel(peerDeviceId);
     for (const transfer of [...outgoingTransfers.values()]) {
       if (transfer.peerDeviceId === peerDeviceId) {
         transfer.aborted = true;
@@ -978,6 +1003,7 @@ export const createMediaSyncCoordinator = (
   };
 
   const reset = (preserveAnnounced: boolean): void => {
+    availability.cancel();
     for (const transfer of [...outgoingTransfers.values()]) {
       transfer.aborted = true;
       transfer.wake?.();
@@ -1002,6 +1028,7 @@ export const createMediaSyncCoordinator = (
 
   return {
     announceLocalAsset,
+    checkAsset: availability.checkAsset,
     requestAsset,
     isAssetSyncInFlight,
     scheduleMissingMediaCheck,

@@ -1,6 +1,13 @@
 export type SyncedAssetKind = 'album' | 'file' | 'voice';
 
+export type AssetStatus = { deviceId: string; available: boolean };
+
 export type AssetSyncRequester = {
+  checkAsset?: (
+    assetKind: SyncedAssetKind,
+    scopeId: string,
+    assetId: string,
+  ) => Promise<AssetStatus[]>;
   requestAsset: (
     assetKind: SyncedAssetKind,
     scopeId: string,
@@ -51,3 +58,11 @@ export const isSyncedAssetInFlight = (
   assetId: string,
 ): boolean =>
   activeRequester?.isAssetSyncInFlight(assetKind, scopeId, assetId) ?? false;
+
+export const checkSyncedAsset = (
+  assetKind: SyncedAssetKind,
+  scopeId: string,
+  assetId: string,
+): Promise<AssetStatus[]> =>
+  activeRequester?.checkAsset?.(assetKind, scopeId, assetId) ??
+  Promise.resolve([]);

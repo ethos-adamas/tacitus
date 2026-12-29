@@ -26,6 +26,7 @@ import GroupSettingsDialog from '../GroupSettingsDialog';
 
 const {
   accettaRichiesta,
+  aggiornaRuolo,
   aggiornaMuteGruppo,
   annullaInvito,
   creaIntento,
@@ -36,6 +37,7 @@ const {
   rimuoviMembro,
 } = vi.hoisted(() => ({
   accettaRichiesta: vi.fn(),
+  aggiornaRuolo: vi.fn(),
   aggiornaMuteGruppo: vi.fn(),
   annullaInvito: vi.fn(),
   creaIntento: vi.fn(),
@@ -48,6 +50,7 @@ const {
 
 vi.mock('../../../application/hooks/useGruppi', () => ({
   useAzioniGruppi: () => ({
+    aggiornaRuolo,
     aggiornaMuteGruppo,
     annullaInvito,
     eliminaCronologiaLocale,
@@ -227,6 +230,55 @@ describe('GroupSettingsDialog', () => {
     cleanup();
     vi.unstubAllGlobals();
     vi.clearAllMocks();
+  });
+
+  it('chiede conferma per trasferire la proprietà e protegge gli altri amministratori', async () => {
+    // Given
+    const group = baseGroup({
+      membri: {
+        [aliceId]: { tacitusId: aliceId, nickname: 'alice', epoca: 1 },
+        [bobId]: { tacitusId: bobId, nickname: 'bob', epoca: 1 },
+        [carolId]: { tacitusId: carolId, nickname: 'carol', epoca: 1 },
+        [daveId]: { tacitusId: daveId, nickname: 'dave', epoca: 1 },
+      },
+      ruoli: {
+        proprietarioId: aliceId,
+        revisione: 2,
+        amministratori: { [bobId]: 1, [carolId]: 1 },
+        documenti: {},
+        ultimeEpoche: {},
+      },
+    });
+    renderDialog({ group, isCreator: true, online: true });
+    // When
+    expect(
+      screen.getByRole('button', { name: 'Revoca amministratore bob' }),
+    ).toBeDefined();
+    expect(
+      screen.getByRole('button', { name: 'Nomina amministratore dave' }),
+    ).toBeDefined();
+    fireEvent.click(
+      screen.getByRole('button', { name: 'Trasferisci proprietà a bob' }),
+    );
+    expect(aggiornaRuolo).not.toHaveBeenCalled();
+    fireEvent.click(
+      screen.getByRole('button', { name: 'Trasferisci proprietà' }),
+    );
+    // Then
+    await waitFor(() =>
+      expect(aggiornaRuolo).toHaveBeenCalledWith(groupId, bobId, 'transfer'),
+    );
+    cleanup();
+    renderDialog({ group, isCreator: false, ownId: bobId, online: true });
+    expect(
+      screen.getByRole('button', { name: 'Aggiungi membro' }),
+    ).toBeDefined();
+    expect(screen.getByRole('button', { name: 'Rimuovi dave' })).toBeDefined();
+    expect(screen.queryByRole('button', { name: 'Rimuovi carol' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Rimuovi alice' })).toBeNull();
+    expect(
+      screen.queryByRole('button', { name: /Trasferisci proprietà/ }),
+    ).toBeNull();
   });
 
   it('mostra al Creatore solo gli invitati in attesa quando non ci sono ancora altri Membri aggiunti', () => {

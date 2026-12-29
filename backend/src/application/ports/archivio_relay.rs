@@ -4,7 +4,7 @@ use crate::{
     application::relay::EventoSessione,
     domain::{
         dispositivi::{CertificatoDispositivo, DeviceId, PasskeyIdentita, RevocaDispositivo},
-        gruppi::{GroupId, NomeGruppo, RevocaGruppo},
+        gruppi::{CambioRuolo, GroupId, NomeGruppo, RevocaGruppo},
         identita::TacitusId,
         relazioni::Blocco,
     },
@@ -81,6 +81,7 @@ pub struct GruppoPersistito {
     pub nome: NomeGruppo,
     pub creatore_id: TacitusId,
     pub creatore_identity_nickname: Option<String>,
+    pub ruoli: Vec<CambioRuolo>,
     pub membri: Vec<MembroGruppoPersistito>,
     pub inviti: Vec<InvitoGruppoPersistito>,
     pub revoche: Vec<RevocaGruppo>,
@@ -252,6 +253,19 @@ pub trait ArchivioRelazioni: Send + Sync {
 
 /// Port ristretto per i metadati verificati dei Gruppi (membri, inviti, revoche, scioglimenti).
 pub trait ArchivioGruppi: Send + Sync {
+    /// Nella stessa transazione annulla gli inviti dell'emittente decaduto.
+    /// Restituisce i destinatari degli inviti rimossi prima della consegna offline.
+    fn salva_cambio_ruolo(
+        &self,
+        _group_id: &GroupId,
+        _cambio: &CambioRuolo,
+    ) -> Result<Vec<TacitusId>, ErroreArchivio> {
+        Err(ErroreArchivio::new(
+            "salva_cambio_ruolo",
+            "Archivio non compatibile",
+        ))
+    }
+
     fn salva_gruppo_completo(
         &self,
         group_id: &GroupId,
@@ -268,11 +282,13 @@ pub trait ArchivioGruppi: Send + Sync {
         ora: i64,
     ) -> Result<(), ErroreArchivio>;
 
+    /// Nella stessa transazione annulla gli inviti dell'emittente decaduto.
+    /// Restituisce i destinatari degli inviti rimossi prima della consegna offline.
     fn rimuovi_membro_gruppo(
         &self,
         group_id: &GroupId,
         tacitus_id: &TacitusId,
-    ) -> Result<(), ErroreArchivio>;
+    ) -> Result<Vec<TacitusId>, ErroreArchivio>;
 
     fn salva_invito_gruppo(
         &self,

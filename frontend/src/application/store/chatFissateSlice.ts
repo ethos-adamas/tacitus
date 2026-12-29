@@ -9,6 +9,7 @@ import {
   type ChiaveChat,
 } from '../../domain/elencoChat';
 import {
+  archivioChatImpostato,
   chatArchiviataAlternata,
   chatArchiviateSincronizzateApplicate,
 } from './chatArchiviateSlice';
@@ -136,6 +137,10 @@ const chatFissateSlice = createSlice({
       })
       .addCase(gruppoEliminatoLocalmente, (state, { payload }) => {
         removePinnedKey(state, chiaveChatGruppo(payload));
+      })
+      .addCase(archivioChatImpostato, (state, { payload }) => {
+        const archived = new Set(payload.chiavi);
+        state.ordine = state.ordine.filter(key => !archived.has(key));
       })
       .addCase(chatArchiviataAlternata, (state, { payload }) => {
         const chiave = typeof payload === 'string' ? payload : payload.chiave;

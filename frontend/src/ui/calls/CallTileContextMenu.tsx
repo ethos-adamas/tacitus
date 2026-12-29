@@ -123,12 +123,14 @@ export const CallTileContextMenu = ({
     };
 
     const handleScroll = (event: Event) => {
+      const origin = event.target;
+      const stage = stageRef.current;
       if (
-        event.target instanceof Node &&
-        menuRef.current?.contains(event.target)
-      ) {
+        origin instanceof Node &&
+        (menuRef.current?.contains(origin) ||
+          (stage && !origin.contains(stage) && !stage.contains(origin)))
+      )
         return;
-      }
       onClose();
     };
 
@@ -150,7 +152,7 @@ export const CallTileContextMenu = ({
       window.removeEventListener('scroll', handleScroll, true);
       window.removeEventListener('resize', handleResize);
     };
-  }, [onClose, open]);
+  }, [onClose, open, stageRef]);
 
   const handleMenuKeyDown = useCallback(
     (event: ReactKeyboardEvent<HTMLDivElement>) => {

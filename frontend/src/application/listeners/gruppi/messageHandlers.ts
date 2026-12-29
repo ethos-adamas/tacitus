@@ -1,4 +1,10 @@
-import type { UnknownAction } from '@reduxjs/toolkit';
+import { isAnyOf, type UnknownAction } from '@reduxjs/toolkit';
+import { registerModificheGruppo } from './modifiche';
+import {
+  modificaTestoGruppo,
+  registraVoto,
+} from '../../../domain/modificheGruppo';
+import { messaggioAggiornato } from '../../store/modifiche';
 import {
   estraiMenzioniGruppo,
   isUtenteMenzionato,
@@ -33,6 +39,7 @@ import {
   erroreMessaggioGruppoRelayRicevuto,
   invioContattoCondivisoGruppoRichiesto,
   invioMessaggioGruppoRichiesto,
+  inoltroTestoGruppoRichiesto,
   messaggioGruppoCifratoRicevuto,
   messaggioGruppoConfermatoRelay,
   messaggioGruppoFissatoApplicato,
@@ -50,7 +57,12 @@ import {
 } from '../../store/eventi';
 import { erroreMostrato } from '../../store/feedbackSlice';
 import type { StartListening } from '../../store/listenerMiddleware';
-import { outboxAccodata } from '../../store/outboxSlice';
+import { erroreConsegnaTemporaneo } from '../ritentiMessaggi';
+import {
+  outboxAccodata,
+  outboxRimossa,
+  verificaCapienzaOutbox,
+} from '../../store/outboxSlice';
 import type { RootState } from '../../store/rootReducer';
 import {
   canDeliverGroupNow,
@@ -267,6 +279,59 @@ export const processGroupMessage = async (
         dispatch(statoCrittograficoAggiornato());
         return;
       }
+      if (contenuto.type === 'group.poll') {
+        if (!alreadyExists) {
+          dispatch(
+            messaggioGruppoRicevuto({
+              groupId: payload.groupId,
+              messaggio: {
+                id: message.message_id,
+                direzione: direction,
+                creatoIl: message.created_at,
+                mittenteId: payload.fromId,
+                mittenteNickname: peer.nickname,
+                testo: contenuto.question,
+                sondaggio: { opzioni: contenuto.options, voti: {} },
+              },
+            }),
+          );
+          if (shouldNotify) dispatch(notificaGruppoRichiesta(payload.groupId));
+        }
+        dispatch(statoCrittograficoAggiornato());
+        return;
+      }
+      if (contenuto.type === 'chat.edit' || contenuto.type === 'group.vote') {
+        const { groupId, fromId } = payload;
+        const gruppo = state.gruppi.perGruppo[groupId];
+        const index = gruppo.messaggi.findIndex(
+          item => item.id === contenuto.targetMessageId,
+        );
+        const target = gruppo.messaggi[index];
+        if (target) {
+          const messaggio =
+            contenuto.type === 'chat.edit'
+              ? modificaTestoGruppo(
+                  gruppo,
+                  target,
+                  fromId,
+                  contenuto.text,
+                  message.created_at,
+                )
+              : registraVoto(target, fromId, {
+                  scelta: contenuto.option,
+                  votatoIl: message.created_at,
+                });
+          if (messaggio)
+            dispatch(
+              messaggioAggiornato({
+                index,
+                op: { kind: 'messaggio.gruppo', groupId, messaggio },
+              }),
+            );
+        }
+        dispatch(statoCrittograficoAggiornato());
+        return;
+      }
       if (contenuto.type === 'chat.reply') {
         if (alreadyExists) {
           dispatch(statoCrittograficoAggiornato());
@@ -400,6 +465,19 @@ export const processGroupMessage = async (
         ) {
           dispatch(notificaGruppoRichiesta(payload.groupId));
         }
+        return;
+      }
+      if (contenuto.type === 'chat.attachment') {
+        dispatch(statoCrittograficoAggiornato());
+        await ctx.ports.attachmentInbox?.riceviAllegato({
+          scope: 'gruppo',
+          scopeId: payload.groupId,
+          fromId: payload.fromId,
+          nickname: peer.nickname,
+          manifest: contenuto,
+          creatoIl: message.created_at,
+          notify: shouldNotify,
+        });
         return;
       }
       if (contenuto.type === 'chat.voice') {
@@ -638,6 +716,7 @@ export const registerGroupMessageListeners = (
   startListening: StartListening,
   ctx: GruppiListenerContext,
 ): void => {
+  registerModificheGruppo(startListening, ctx);
   startListening({
     actionCreator: pairwiseGruppoRicevuto,
     effect: ({ payload }, { dispatch, getState }) => {
@@ -650,21 +729,32 @@ export const registerGroupMessageListeners = (
     },
   });
 
+  const invioTesto = isAnyOf(
+    invioMessaggioGruppoRichiesto,
+    inoltroTestoGruppoRichiesto,
+  );
   startListening({
-    actionCreator: invioMessaggioGruppoRichiesto,
-    effect: ({ payload: groupId }, { dispatch, getState }) => {
+    matcher: invioTesto,
+    effect: ({ payload }, { dispatch, getState }) => {
       try {
+        const groupId = typeof payload === 'string' ? payload : payload.groupId;
         const state = getState() as RootState;
         const gruppo = ctx.requireActiveGroup(state, groupId);
-        const testo = gruppo.bozza.trim();
+        const testo = (
+          typeof payload === 'string' ? gruppo.bozza : payload.testo
+        ).trim();
         if (!testo) return;
         if (testo.length > MAX_MESSAGE_LENGTH) {
           throw new Error('Il messaggio supera il limite consentito.');
         }
         const creatoIl = ctx.ports.clock();
         const messageId = generaMessaggioId();
-        const rispostaA = gruppo.rispostaInCorso;
-        const identita = requireIdentity(ctx.ports);
+        const rispostaA =
+          typeof payload === 'string' ? gruppo.rispostaInCorso : undefined;
+        const identita =
+          state.identitaLocale?.stato === 'pronta'
+            ? state.identitaLocale.identita
+            : requireIdentity(ctx.ports);
         const menzioni = estraiMenzioniGruppo(
           testo,
           gruppo.membri,
@@ -672,9 +762,11 @@ export const registerGroupMessageListeners = (
         );
         const canSend = canDeliverGroupNow(ctx, state, groupId);
 
+        if (!verificaCapienzaOutbox(state.outbox, messageId, dispatch)) return;
         dispatch(
           messaggioGruppoInviato({
             groupId,
+            ...(typeof payload !== 'string' ? { conservaBozza: true } : {}),
             messaggio: {
               id: messageId,
               mittenteId: identita.tacitusId,
@@ -688,7 +780,20 @@ export const registerGroupMessageListeners = (
           }),
         );
 
-        if (canSend) {
+        if (state.outbox !== undefined) {
+          dispatch(
+            outboxAccodata({
+              id: messageId,
+              kind: 'gruppo.messaggio',
+              groupId,
+              testo,
+              creatoIl,
+              ...(rispostaA ? { rispostaA } : {}),
+              ...(menzioni.length > 0 ? { menzioni } : {}),
+            }),
+          );
+          if (canSend) flushGroupOutbox(ctx, groupId, getState, dispatch);
+        } else if (canSend) {
           try {
             encryptAndSendGroupMessage(
               ctx,
@@ -701,48 +806,22 @@ export const registerGroupMessageListeners = (
             );
             dispatch(statoCrittograficoAggiornato());
           } catch (reason) {
-            if (state.outbox !== undefined) {
-              dispatch(
-                outboxAccodata({
-                  id: messageId,
-                  kind: 'gruppo.messaggio',
-                  groupId,
-                  testo,
-                  creatoIl,
-                  ...(rispostaA ? { rispostaA } : {}),
-                  ...(menzioni.length > 0 ? { menzioni } : {}),
-                }),
-              );
-            } else {
-              dispatch(
-                messaggioGruppoNonInviato({
-                  groupId,
-                  messageId,
-                  testo,
-                  ...(rispostaA ? { rispostaA } : {}),
-                }),
-              );
-              dispatch(
-                erroreMostrato(
-                  reason instanceof Error
-                    ? reason.message
-                    : 'Invio non riuscito.',
-                ),
-              );
-            }
+            dispatch(
+              messaggioGruppoNonInviato({
+                groupId,
+                messageId,
+                testo,
+                ...(rispostaA ? { rispostaA } : {}),
+              }),
+            );
+            dispatch(
+              erroreMostrato(
+                reason instanceof Error
+                  ? reason.message
+                  : 'Invio non riuscito.',
+              ),
+            );
           }
-        } else if (state.outbox !== undefined) {
-          dispatch(
-            outboxAccodata({
-              id: messageId,
-              kind: 'gruppo.messaggio',
-              groupId,
-              testo,
-              creatoIl,
-              ...(rispostaA ? { rispostaA } : {}),
-              ...(menzioni.length > 0 ? { menzioni } : {}),
-            }),
-          );
         } else {
           dispatch(
             messaggioGruppoNonInviato({
@@ -774,6 +853,7 @@ export const registerGroupMessageListeners = (
         const identita = requireIdentity(ctx.ports);
         const canSend = canDeliverGroupNow(ctx, state, payload.groupId);
 
+        if (!verificaCapienzaOutbox(state.outbox, messageId, dispatch)) return;
         dispatch(
           messaggioGruppoInviato({
             groupId: payload.groupId,
@@ -789,7 +869,20 @@ export const registerGroupMessageListeners = (
           }),
         );
 
-        if (canSend) {
+        if (state.outbox !== undefined) {
+          dispatch(
+            outboxAccodata({
+              id: messageId,
+              kind: 'gruppo.messaggio',
+              groupId: payload.groupId,
+              testo: '',
+              creatoIl,
+              contattoCondiviso: payload.contatto,
+            }),
+          );
+          if (canSend)
+            flushGroupOutbox(ctx, payload.groupId, getState, dispatch);
+        } else if (canSend) {
           try {
             encryptAndSendGroupMessage(
               ctx,
@@ -803,45 +896,21 @@ export const registerGroupMessageListeners = (
             );
             dispatch(statoCrittograficoAggiornato());
           } catch (reason) {
-            if (state.outbox !== undefined) {
-              dispatch(
-                outboxAccodata({
-                  id: messageId,
-                  kind: 'gruppo.messaggio',
-                  groupId: payload.groupId,
-                  testo: '',
-                  creatoIl,
-                  contattoCondiviso: payload.contatto,
-                }),
-              );
-            } else {
-              dispatch(
-                messaggioGruppoNonInviato({
-                  groupId: payload.groupId,
-                  messageId,
-                  testo: '',
-                }),
-              );
-              dispatch(
-                erroreMostrato(
-                  reason instanceof Error
-                    ? reason.message
-                    : 'Condivisione contatto non riuscita.',
-                ),
-              );
-            }
+            dispatch(
+              messaggioGruppoNonInviato({
+                groupId: payload.groupId,
+                messageId,
+                testo: '',
+              }),
+            );
+            dispatch(
+              erroreMostrato(
+                reason instanceof Error
+                  ? reason.message
+                  : 'Condivisione contatto non riuscita.',
+              ),
+            );
           }
-        } else if (state.outbox !== undefined) {
-          dispatch(
-            outboxAccodata({
-              id: messageId,
-              kind: 'gruppo.messaggio',
-              groupId: payload.groupId,
-              testo: '',
-              creatoIl,
-              contattoCondiviso: payload.contatto,
-            }),
-          );
         } else {
           dispatch(
             messaggioGruppoNonInviato({
@@ -873,11 +942,12 @@ export const registerGroupMessageListeners = (
         }
         const state = getState() as RootState;
         ctx.requireActiveGroup(state, payload.groupId);
-        const creatoIl = ctx.ports.clock();
-        const messageId = generaMessaggioId();
+        const creatoIl = payload.creatoIl ?? ctx.ports.clock();
+        const messageId = payload.messageId ?? generaMessaggioId();
         const identita = requireIdentity(ctx.ports);
         const canSend = canDeliverGroupNow(ctx, state, payload.groupId);
 
+        if (!verificaCapienzaOutbox(state.outbox, messageId, dispatch)) return;
         dispatch(
           messaggioGruppoInviato({
             groupId: payload.groupId,
@@ -893,7 +963,19 @@ export const registerGroupMessageListeners = (
           }),
         );
 
-        if (canSend) {
+        if (state.outbox !== undefined) {
+          dispatch(
+            outboxAccodata({
+              id: messageId,
+              kind: 'gruppo.vocale',
+              groupId: payload.groupId,
+              vocale,
+              creatoIl,
+            }),
+          );
+          if (canSend)
+            flushGroupOutbox(ctx, payload.groupId, getState, dispatch);
+        } else if (canSend) {
           try {
             encryptAndSendGroupMessage(
               ctx,
@@ -908,43 +990,21 @@ export const registerGroupMessageListeners = (
             );
             dispatch(statoCrittograficoAggiornato());
           } catch (reason) {
-            if (state.outbox !== undefined) {
-              dispatch(
-                outboxAccodata({
-                  id: messageId,
-                  kind: 'gruppo.vocale',
-                  groupId: payload.groupId,
-                  vocale,
-                  creatoIl,
-                }),
-              );
-            } else {
-              dispatch(
-                messaggioGruppoNonInviato({
-                  groupId: payload.groupId,
-                  messageId,
-                  testo: '',
-                }),
-              );
-              dispatch(
-                erroreMostrato(
-                  reason instanceof Error
-                    ? reason.message
-                    : 'Invio messaggio vocale non riuscito.',
-                ),
-              );
-            }
+            dispatch(
+              messaggioGruppoNonInviato({
+                groupId: payload.groupId,
+                messageId,
+                testo: '',
+              }),
+            );
+            dispatch(
+              erroreMostrato(
+                reason instanceof Error
+                  ? reason.message
+                  : 'Invio messaggio vocale non riuscito.',
+              ),
+            );
           }
-        } else if (state.outbox !== undefined) {
-          dispatch(
-            outboxAccodata({
-              id: messageId,
-              kind: 'gruppo.vocale',
-              groupId: payload.groupId,
-              vocale,
-              creatoIl,
-            }),
-          );
         } else {
           dispatch(
             messaggioGruppoNonInviato({
@@ -988,6 +1048,14 @@ export const registerGroupMessageListeners = (
         const canSend = canDeliverGroupNow(ctx, state, groupId);
         const nowMs = ctx.ports.clock();
 
+        if (
+          !verificaCapienzaOutbox(
+            state.outbox,
+            `react-group:${groupId}:${targetMessageId}`,
+            dispatch,
+          )
+        )
+          return;
         dispatch(
           reazioneGruppoApplicata({
             groupId,
@@ -1146,6 +1214,14 @@ export const registerGroupMessageListeners = (
         const canSend = canDeliverGroupNow(ctx, state, groupId);
         const nowMs = ctx.ports.clock();
 
+        if (
+          !verificaCapienzaOutbox(
+            state.outbox,
+            `pin-group:${groupId}:${targetMessageId}`,
+            dispatch,
+          )
+        )
+          return;
         dispatch(
           messaggioGruppoFissatoApplicato({
             groupId,
@@ -1248,8 +1324,11 @@ export const registerGroupMessageListeners = (
 
   startListening({
     actionCreator: messaggioGruppoConfermatoRelay,
-    effect: ({ payload: richiesta }) => {
+    effect: ({ payload: richiesta }, { getState, dispatch }) => {
+      ctx.aggiornamenti.conclusa(richiesta, true, getState(), dispatch);
+      const item = ctx.pendingGroupSent.get(richiesta);
       ctx.pendingGroupSent.delete(richiesta);
+      if (item && getState().outbox) dispatch(outboxRimossa(item.messageId));
       ctx.pendingGroupReactions.delete(richiesta);
       ctx.pendingGroupPins.delete(richiesta);
     },
@@ -1257,10 +1336,37 @@ export const registerGroupMessageListeners = (
 
   startListening({
     actionCreator: erroreMessaggioGruppoRelayRicevuto,
-    effect: ({ payload }, { dispatch }) => {
+    effect: ({ payload }, { dispatch, getState }) => {
+      const aggiornamento = ctx.aggiornamenti.conclusa(
+        payload.richiesta,
+        false,
+        getState(),
+        dispatch,
+      );
+      if (
+        aggiornamento &&
+        'groupId' in aggiornamento &&
+        erroreConsegnaTemporaneo(payload.codice)
+      ) {
+        const { groupId } = aggiornamento;
+        ctx.ritenti.pianifica(groupId, aggiornamento, getState, () =>
+          flushGroupOutbox(ctx, groupId, getState, dispatch),
+        );
+        return;
+      }
       const item = ctx.pendingGroupSent.get(payload.richiesta);
       ctx.pendingGroupSent.delete(payload.richiesta);
       if (item) {
+        const queued = getState().outbox?.items.find(
+          entry => entry.id === item.messageId,
+        );
+        if (queued && erroreConsegnaTemporaneo(payload.codice)) {
+          ctx.ritenti.pianifica(item.groupId, queued, getState, () =>
+            flushGroupOutbox(ctx, item.groupId, getState, dispatch),
+          );
+          return;
+        }
+        if (queued) dispatch(outboxRimossa(item.messageId));
         dispatch(messaggioGruppoNonInviato(item));
       }
       const reaction = ctx.pendingGroupReactions.get(payload.richiesta);

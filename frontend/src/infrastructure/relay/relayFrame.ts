@@ -7,6 +7,7 @@ import {
   type RevocaGruppo,
 } from '../../domain/gruppi';
 import {
+  ASYNC_ATTACHMENTS_FEATURE,
   OFFLINE_DELIVERY_FEATURE,
   RECONNECT_RECEIPT_FEATURE,
 } from '../../domain/relazioni';
@@ -18,6 +19,11 @@ import {
   HYBRID_SIGNATURE_BYTES,
 } from '../protocol/protocolAdapter';
 
+import {
+  MAX_GROUP_ROLE_CHANGES_PER_FRAME,
+  type CambioRuolo,
+} from '../../domain/ruoliGruppo';
+
 export const PROTOCOL_VERSION = 5;
 export const MAX_RELAY_BODY_BYTES = 65_536;
 export const MAX_OFFLINE_PAYLOAD_BYTES = 98_304;
@@ -27,6 +33,8 @@ export const RELAY_CLIENT_FEATURES = [
   RECONNECT_RECEIPT_FEATURE,
   'groups',
   OFFLINE_DELIVERY_FEATURE,
+  'group_roles',
+  ASYNC_ATTACHMENTS_FEATURE,
 ] as const;
 
 export const RELAY_ERROR_LABELS: Record<string, string> = {
@@ -159,6 +167,13 @@ export type RelayFrame =
       body: string;
     }
   | {
+      tipo: 'ruoli-gruppo-aggiornati';
+      richiesta?: string;
+      groupId: GroupId;
+      cambi: CambioRuolo[];
+    }
+  | {
+      revisioneRuoli?: number;
       tipo: 'gruppo-stato';
       richiesta: string;
       groupId: GroupId;
@@ -199,6 +214,7 @@ export type RelayFrame =
       tacitusId: TacitusId;
     }
   | {
+      firmatarioId?: TacitusId;
       tipo: 'membro-gruppo-rimosso';
       richiesta?: string;
       groupId: GroupId;
@@ -212,6 +228,7 @@ export type RelayFrame =
       firma: string;
     }
   | {
+      fondatoreId?: TacitusId;
       tipo: 'invito-gruppo-ricevuto';
       groupId: GroupId;
       nome: string;
@@ -812,6 +829,9 @@ const decodeGroupRevocations = (
     return {
       targetId: tacitusIdOf(entry, 'target_id'),
       epoca: positiveEpochOf(entry, 'epoch'),
+      ...(entry.issuer_id !== undefined
+        ? { firmatarioId: tacitusIdOf(entry, 'issuer_id') }
+        : {}),
       firma: base64UrlOf(entry, 'revocation_signature', [
         HYBRID_SIGNATURE_BYTES,
       ]),
@@ -960,6 +980,46 @@ const FRAME_PARSERS: Record<string, FrameParser> = {
   }),
   'handshake.received': decodeDirectPeerPayload('handshake-ricevuto'),
   'message.received': decodeDirectPeerPayload('messaggio-ricevuto'),
+  'group.roles.updated': record => {
+    if (
+      !Array.isArray(record.changes) ||
+      record.changes.length === 0 ||
+      record.changes.length > MAX_GROUP_ROLE_CHANGES_PER_FRAME
+    )
+      throw invalidFrame();
+    const cambi = record.changes.map((item): CambioRuolo => {
+      const c = recordOf(item);
+      const azione = stringOf(c, 'action');
+      if (azione !== 'promote' && azione !== 'demote' && azione !== 'transfer')
+        throw invalidFrame();
+      return {
+        proprietario: {
+          id: tacitusIdOf(c, 'owner_id'),
+          nickname: nonEmptyStringOf(c, 'owner_identity_nickname'),
+          publicKey: base64UrlOf(c, 'owner_public_key', [
+            HYBRID_PUBLIC_KEY_BYTES,
+          ]),
+        },
+        destinatario: {
+          id: tacitusIdOf(c, 'target_id'),
+          nickname: nonEmptyStringOf(c, 'target_identity_nickname'),
+          publicKey: base64UrlOf(c, 'target_public_key', [
+            HYBRID_PUBLIC_KEY_BYTES,
+          ]),
+        },
+        azione,
+        epocaMembro: positiveEpochOf(c, 'member_epoch'),
+        revisione: positiveEpochOf(c, 'revision'),
+        firma: base64UrlOf(c, 'signature', [HYBRID_SIGNATURE_BYTES]),
+      };
+    });
+    return {
+      tipo: 'ruoli-gruppo-aggiornati',
+      richiesta: optionalStringOf(record, 'request_id'),
+      groupId: groupIdOf(record, 'group_id'),
+      cambi,
+    };
+  },
   'group.state': record => {
     const { membri, membriAutoritativi } = decodeGroupMembers(
       record,
@@ -970,6 +1030,9 @@ const FRAME_PARSERS: Record<string, FrameParser> = {
       'total_revocations',
     );
     return {
+      ...(record.role_revision !== undefined
+        ? { revisioneRuoli: positiveEpochOf(record, 'role_revision') }
+        : {}),
       tipo: 'gruppo-stato',
       richiesta: stringOf(record, 'request_id'),
       groupId: groupIdOf(record, 'group_id'),
@@ -1031,6 +1094,9 @@ const FRAME_PARSERS: Record<string, FrameParser> = {
     groupId: groupIdOf(record, 'group_id'),
     targetId: tacitusIdOf(record, 'target_id'),
     epoca: positiveEpochOf(record, 'epoch'),
+    ...(record.issuer_id !== undefined
+      ? { firmatarioId: tacitusIdOf(record, 'issuer_id') }
+      : {}),
     firma: base64UrlOf(record, 'revocation_signature', [
       HYBRID_SIGNATURE_BYTES,
     ]),
@@ -1052,6 +1118,9 @@ const FRAME_PARSERS: Record<string, FrameParser> = {
       groupId: groupIdOf(record, 'group_id'),
       nome: groupNameOf(record, 'group_name'),
       creatoreId: tacitusIdOf(record, 'creator_id'),
+      ...(record.founder_id !== undefined
+        ? { fondatoreId: tacitusIdOf(record, 'founder_id') }
+        : {}),
       creatoreNickname: nonEmptyStringOf(record, 'creator_nickname'),
       ...(creatoreIdentityNickname !== undefined
         ? { creatoreIdentityNickname }

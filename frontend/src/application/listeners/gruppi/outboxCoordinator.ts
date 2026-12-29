@@ -1,12 +1,17 @@
 import type { UnknownAction } from '@reduxjs/toolkit';
-import type { GroupId } from '../../../domain/gruppi';
+import type { GroupId, MessaggioGruppo } from '../../../domain/gruppi';
+import { isEditableMessage } from '../../../domain/messaggi';
+import type { AggiornamentoInAttesa } from '../../../domain/persistenza';
 import type {
   MessaggioFissato,
   MessaggioVocale,
   RiferimentoRisposta,
 } from '../../../domain/messaggi';
 import type { TacitusId } from '../../../domain/tacitusId';
-import { serializeContenutoMessaggio } from '../../../infrastructure/messaging/contenutiMessaggio';
+import {
+  serializeContenutoMessaggio,
+  type ContenutoMessaggio,
+} from '../../../infrastructure/messaging/contenutiMessaggio';
 import { generaMessaggioId } from '../../../infrastructure/secure-session/sessioniSicure';
 import {
   messaggioGruppoFissatoRichiesto,
@@ -113,6 +118,43 @@ export const encryptAndSendGroupMessage = (
   }
 };
 
+const contenutoAggiornamento = (
+  item: AggiornamentoInAttesa,
+  target: MessaggioGruppo,
+  ownId: TacitusId,
+): ContenutoMessaggio | undefined => {
+  if (item.kind === 'gruppo.voto') {
+    const voto = target.sondaggio?.voti[ownId];
+    if (voto?.votatoIl !== item.creatoIl) return undefined;
+    return {
+      type: 'group.vote',
+      targetMessageId: target.id,
+      option: voto.scelta,
+    };
+  }
+  if (target.mittenteId !== ownId || target.direzione !== 'inviato')
+    return undefined;
+  if (item.kind === 'gruppo.sondaggio' && target.sondaggio) {
+    return {
+      type: 'group.poll',
+      question: target.testo,
+      options: target.sondaggio.opzioni,
+    };
+  }
+  if (
+    item.kind === 'gruppo.modifica' &&
+    isEditableMessage(target) &&
+    target.modificatoIl === item.creatoIl
+  ) {
+    return {
+      type: 'chat.edit',
+      targetMessageId: target.id,
+      text: target.testo,
+    };
+  }
+  return undefined;
+};
+
 export const flushGroupOutbox = (
   ctx: GruppiListenerContext,
   groupId: GroupId,
@@ -123,9 +165,49 @@ export const flushGroupOutbox = (
   const outboxItems = state.outbox?.items;
   if (!outboxItems?.length) return;
   if (!canDeliverGroupNow(ctx, state, groupId)) return;
+  const pendingIds = new Set(
+    Array.from(ctx.pendingGroupSent.values(), item => item.messageId),
+  );
   let sentAny = false;
   for (const item of outboxItems) {
-    if (item.kind === 'gruppo.messaggio' && item.groupId === groupId) {
+    if (
+      (item.kind === 'gruppo.modifica' ||
+        item.kind === 'gruppo.sondaggio' ||
+        item.kind === 'gruppo.voto') &&
+      item.groupId === groupId
+    ) {
+      if (ctx.aggiornamenti.inCorso(item)) continue;
+      const gruppo = state.gruppi.perGruppo[groupId];
+      const ownId = ctx.ownIdFromState(state);
+      const target = gruppo.messaggi.find(m => m.id === item.messageId);
+      const content =
+        target &&
+        gruppo.membri[ownId] &&
+        contenutoAggiornamento(item, target, ownId);
+      if (!content) {
+        dispatch(outboxRimossa(item.id));
+        continue;
+      }
+      try {
+        const body = ctx.sessioniGruppo.cifraContenuto(
+          groupId,
+          serializeContenutoMessaggio(content),
+          item.creatoIl,
+          item.kind === 'gruppo.sondaggio'
+            ? item.messageId
+            : generaMessaggioId(),
+        );
+        const richiesta = ctx.relayAttivo().inviaMessaggioGruppo(groupId, body);
+        ctx.aggiornamenti.inviata(
+          item,
+          typeof richiesta === 'string' ? [richiesta] : [],
+        );
+        sentAny = true;
+      } catch {
+        break;
+      }
+    } else if (item.kind === 'gruppo.messaggio' && item.groupId === groupId) {
+      if (pendingIds.has(item.id)) continue;
       try {
         encryptAndSendGroupMessage(
           ctx,
@@ -137,7 +219,6 @@ export const flushGroupOutbox = (
           item.menzioni,
           item.contattoCondiviso,
         );
-        dispatch(outboxRimossa(item.id));
         sentAny = true;
       } catch {
         break;
@@ -231,6 +312,7 @@ export const flushGroupOutbox = (
         break;
       }
     } else if (item.kind === 'gruppo.vocale' && item.groupId === groupId) {
+      if (pendingIds.has(item.id)) continue;
       try {
         encryptAndSendGroupMessage(
           ctx,
@@ -243,7 +325,6 @@ export const flushGroupOutbox = (
           undefined,
           item.vocale,
         );
-        dispatch(outboxRimossa(item.id));
         sentAny = true;
       } catch {
         break;

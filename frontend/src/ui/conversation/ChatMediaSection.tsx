@@ -4,10 +4,19 @@ import {
   useCallback,
   useEffect,
   useMemo,
-  useRef,
+  type ChangeEvent,
   useState,
   type UIEvent,
 } from 'react';
+import { loadAndDecryptVoiceMessage } from '../../application/media/voiceMessaging';
+import type { Messaggio, MessaggioVocale } from '../../domain/messaggi';
+import { normalizeSearchString } from '../../infrastructure/search/messageSearchIndex';
+import { FileAttachmentCard } from './FileAttachment';
+import { VoiceMessagePlayer } from './VoiceMessagePlayer';
+import { TextInput } from '../kit/Fields';
+import HighlightedText from './HighlightedText';
+import { extractLinkRanges } from './messageLinks';
+import { pruneOffWindowAlbums } from './useAlbumLightbox';
 import { CornerUpLeft } from 'lucide-react';
 import type { GroupId } from '../../domain/gruppi';
 import type { TacitusId } from '../../domain/tacitusId';
@@ -26,6 +35,11 @@ export type MediaMessage = Readonly<{
   creatoIl: number;
   direzione: 'inviato' | 'ricevuto';
   album?: { id: string; count: number };
+  file?: Messaggio['file'];
+  vocale?: MessaggioVocale;
+  vocaleAscoltato?: boolean;
+  testo?: string;
+  mittenteId?: string;
   mittenteNickname?: string;
 }>;
 
@@ -73,7 +87,7 @@ const MediaTile = ({ index, item, onJump, onOpen }: MediaTileProps) => {
   const handleJump = () => onJump?.(item.messageId);
 
   return (
-    <div className="chat-media-tile">
+    <div className="chat-media-tile" data-private>
       <Button
         type="button"
         variant="ghost"
@@ -98,223 +112,361 @@ const MediaTile = ({ index, item, onJump, onOpen }: MediaTileProps) => {
   );
 };
 
+const sections = ['Foto e video', 'File', 'Link', 'Vocali'] as const;
+type Section = (typeof sections)[number];
+
+const included = (message: MediaMessage, section: Section) => {
+  const file = message.file;
+  const visual =
+    file &&
+    (file.mimeType.startsWith('video/') ||
+      file.mimeType === 'image/gif' ||
+      (file.mimeType.startsWith('image/') && file.name.startsWith('adesivo-')));
+  switch (section) {
+    case 'Foto e video':
+      return Boolean(message.album || visual);
+    case 'File':
+      return Boolean(file && !visual);
+    case 'Vocali':
+      return Boolean(message.vocale);
+    case 'Link':
+      return Boolean(message.testo && extractLinkRanges(message.testo).length);
+  }
+};
+const monthFormat = new Intl.DateTimeFormat('it-IT', {
+  month: 'long',
+  year: 'numeric',
+});
+const mediaDate = (timestamp: number) => monthFormat.format(timestamp);
+
+const MediaLine = ({
+  message,
+  scopeId,
+  author,
+  onJump,
+  section,
+}: {
+  message: MediaMessage;
+  scopeId: TacitusId | GroupId;
+  author: string;
+  section: Section;
+  onJump?: (id: string) => void;
+}) => {
+  const jump = () => onJump?.(message.id);
+  const loadVoice = (clip: MessaggioVocale) =>
+    loadAndDecryptVoiceMessage(leggiIdentitaLocale(), clip, { scopeId });
+  return (
+    <div className="media-line" data-private>
+      <div className="media-line-author">
+        <small>
+          {author} · {formatMediaDate(message.creatoIl)}
+        </small>
+        {onJump && (
+          <Button
+            variant="ghost"
+            title="Mostra nella chat"
+            aria-label="Mostra nella chat"
+            onClick={jump}>
+            <CornerUpLeft size={16} />
+          </Button>
+        )}
+      </div>
+      {section === 'Link' ? (
+        <HighlightedText text={message.testo ?? ''} />
+      ) : message.file ? (
+        <FileAttachmentCard file={message.file} scopeId={scopeId} />
+      ) : message.vocale ? (
+        <VoiceMessagePlayer
+          direction={message.direzione}
+          messageId={message.id}
+          group={Boolean(message.mittenteId)}
+          unheard={message.direzione === 'ricevuto' && !message.vocaleAscoltato}
+          vocale={message.vocale}
+          scopeId={scopeId}
+          loadAudioBytes={loadVoice}
+        />
+      ) : (
+        <small>Foto non disponibili su questo dispositivo.</small>
+      )}
+    </div>
+  );
+};
+
+type MediaPageProps = Omit<ChatMediaSectionProps, 'open'> & {
+  section: Section;
+};
+const MediaPage = ({
+  messages,
+  scopeId,
+  contactName,
+  onJumpToMessage,
+  section,
+}: MediaPageProps) => {
+  const [offset, setOffset] = useState(0);
+  const [limit, setLimit] = useState(ALBUM_BATCH_SIZE);
+  const [viewerKey, setViewerKey] = useState<string>();
+  const [albums, setLoaded] = useState<
+    Readonly<Record<string, readonly string[]>>
+  >({});
+  const batch = useMemo(
+    () => messages.slice(offset, offset + limit),
+    [messages, offset, limit],
+  );
+  // An incoming message can move albums out of the current page.
+  const loaded = pruneOffWindowAlbums(albums, batch);
+  if (loaded !== albums) setLoaded(loaded);
+  const loading =
+    section === 'Foto e video' &&
+    batch.some(item => item.album && !loaded[item.album.id]);
+  const hasMore = offset + limit < messages.length;
+  useEffect(() => {
+    if (!loading) return;
+    let active = true;
+    const load = async () => {
+      const missing = batch.flatMap(({ album }) =>
+        album && !loaded[album.id] ? [album.id] : [],
+      );
+      const rows = await Promise.all(
+        missing.map(async id => {
+          try {
+            return [
+              id,
+              await loadAlbum(leggiIdentitaLocale(), scopeId, id),
+            ] as const;
+          } catch {
+            return [id, []] as const;
+          }
+        }),
+      );
+      if (active) setLoaded(old => ({ ...old, ...Object.fromEntries(rows) }));
+    };
+    void load();
+    return () => {
+      active = false;
+    };
+  }, [batch, loading, loaded, scopeId]);
+  const { items, months } = useMemo(() => {
+    const items: MediaTileItem[] = [];
+    const months = new Map<string, (number | MediaMessage)[]>();
+    for (const message of batch) {
+      const key = mediaDate(message.creatoIl);
+      let entries = months.get(key);
+      if (!entries) {
+        entries = [];
+        months.set(key, entries);
+      }
+      if (section !== 'Foto e video' || !message.album) {
+        entries.push(message);
+        continue;
+      }
+      const photos = loaded[message.album.id];
+      if (!photos) continue;
+      if (!photos.length) {
+        entries.push(message);
+        continue;
+      }
+      const author = resolveMediaAuthor(message, contactName);
+      const formattedDate = formatMediaDate(message.creatoIl);
+      for (const [index, src] of photos.entries()) {
+        entries.push(items.length);
+        items.push({
+          key: message.id + '-' + index,
+          messageId: message.id,
+          author,
+          formattedDate,
+          src,
+          alt:
+            'Foto ' + (index + 1) + ' di ' + author + ' del ' + formattedDate,
+          downloadName:
+            'foto-' + message.album.id + '-' + (index + 1) + '.webp',
+        });
+      }
+    }
+    return { items, months };
+  }, [batch, section, contactName, loaded]);
+
+  const viewerIndex =
+    viewerKey === undefined
+      ? -1
+      : items.findIndex(item => item.key === viewerKey);
+  if (viewerKey !== undefined && viewerIndex === -1) setViewerKey(undefined);
+
+  // The first expansion keeps the current scroll anchor. Moving past 24 album
+  // records replaces the page and releases the previous decrypted thumbnails.
+  const pageSize = 2 * ALBUM_BATCH_SIZE;
+  const expand = useCallback(() => setLimit(pageSize), [pageSize]);
+  const changePage = (by: number) => () => {
+    setLoaded({});
+    setOffset(current => Math.max(0, current + by));
+    setLimit(by > 0 ? ALBUM_BATCH_SIZE : pageSize);
+  };
+  const previous = changePage(-pageSize);
+  const more = limit === pageSize ? changePage(pageSize) : expand;
+  const scroll = (event: UIEvent<HTMLDivElement>) => {
+    const el = event.currentTarget;
+    if (
+      !loading &&
+      hasMore &&
+      limit < pageSize &&
+      el.scrollHeight - el.scrollTop - el.clientHeight <=
+        SCROLL_LOAD_THRESHOLD_PX
+    )
+      expand();
+  };
+  const open = (index: number) => {
+    setViewerKey(items[index].key);
+    if (index >= items.length - 3 && hasMore && limit < pageSize) expand();
+  };
+  const close = () => setViewerKey(undefined);
+
+  return (
+    <>
+      <div className="chat-media-scroll" onScroll={scroll} key={offset}>
+        {offset > 0 && (
+          <Button variant="secondary" onClick={previous}>
+            Più recenti
+          </Button>
+        )}
+        {Array.from(months, ([month, entries]) => (
+          <div key={month}>
+            <h4 className="media-month">{month}</h4>
+            <div
+              className={
+                section === 'Foto e video' ? 'chat-media-grid' : 'media-records'
+              }>
+              {entries.map(item =>
+                typeof item === 'number' ? (
+                  <MediaTile
+                    key={items[item].key}
+                    item={items[item]}
+                    index={item}
+                    onOpen={open}
+                    onJump={onJumpToMessage}
+                  />
+                ) : (
+                  <MediaLine
+                    key={item.id}
+                    message={item}
+                    scopeId={scopeId}
+                    section={section}
+                    author={resolveMediaAuthor(item, contactName)}
+                    onJump={onJumpToMessage}
+                  />
+                ),
+              )}
+            </div>
+          </div>
+        ))}
+        {loading && <small role="status">Caricamento foto…</small>}
+        {hasMore && (
+          <div className="chat-media-more">
+            <Button variant="secondary" disabled={loading} onClick={more}>
+              {section === 'Foto e video'
+                ? 'Carica altre foto'
+                : 'Carica altri risultati'}
+            </Button>
+          </div>
+        )}
+      </div>
+      {viewerIndex !== -1 && (
+        <Suspense fallback={null}>
+          <PhotoViewer
+            photos={items}
+            index={viewerIndex}
+            onIndexChange={open}
+            onClose={close}
+          />
+        </Suspense>
+      )}
+    </>
+  );
+};
+
 const ChatMediaSectionBody = ({
   contactName,
   messages,
   onJumpToMessage,
   scopeId,
 }: Omit<ChatMediaSectionProps, 'open'>) => {
-  const [loadedAlbums, setLoadedAlbums] = useState<
-    Readonly<Record<string, readonly string[]>>
-  >({});
-  const [visibleAlbumLimit, setVisibleAlbumLimit] = useState(ALBUM_BATCH_SIZE);
-  const [loading, setLoading] = useState(false);
-  const [viewerIndex, setViewerIndex] = useState<number>();
-  const fetchedIdsRef = useRef<Set<string>>(new Set());
-
-  const albumMessages = useMemo(
+  const [section, setSection] = useState<Section>('Foto e video');
+  const [query, setQuery] = useState('');
+  const filter = normalizeSearchString(query.trim());
+  const results = useMemo(
     () =>
       messages
         .filter(
-          (
-            message,
-          ): message is MediaMessage & {
-            album: { id: string; count: number };
-          } => message.album !== undefined,
+          message =>
+            included(message, section) &&
+            (!filter ||
+              normalizeSearchString(
+                [
+                  resolveMediaAuthor(message, contactName),
+                  message.file?.name,
+                  message.testo,
+                  mediaDate(message.creatoIl),
+                ].join(' '),
+              ).includes(filter)),
         )
-        .slice()
         .reverse(),
-    [messages],
+    [section, filter, contactName, messages],
   );
-
-  const visibleAlbumMessages = useMemo(
-    () => albumMessages.slice(0, visibleAlbumLimit),
-    [albumMessages, visibleAlbumLimit],
+  const count = results.reduce(
+    (sum, m) =>
+      sum + (section === 'Foto e video' && m.album ? m.album.count : 1),
+    0,
   );
-
-  const hasMoreAlbums = visibleAlbumMessages.length < albumMessages.length;
-
-  const totalDeclaredPhotos = useMemo(
-    () => albumMessages.reduce((sum, message) => sum + message.album.count, 0),
-    [albumMessages],
-  );
-
-  useEffect(() => {
-    if (visibleAlbumMessages.length === 0) return undefined;
-    const missingAlbums = visibleAlbumMessages.filter(
-      message => !fetchedIdsRef.current.has(message.album.id),
-    );
-    if (missingAlbums.length === 0) return undefined;
-
-    let active = true;
-    const identity = (() => {
-      try {
-        return leggiIdentitaLocale();
-      } catch {
-        return undefined;
-      }
-    })();
-    if (!identity) return undefined;
-
-    const loadBatch = async () => {
-      setLoading(true);
-      const next: Record<string, readonly string[]> = {};
-      await Promise.all(
-        missingAlbums.map(async message => {
-          try {
-            const images = await loadAlbum(identity, scopeId, message.album.id);
-            if (active) {
-              fetchedIdsRef.current.add(message.album.id);
-              next[message.album.id] = images;
-            }
-          } catch {
-            if (active) {
-              fetchedIdsRef.current.add(message.album.id);
-              next[message.album.id] = [];
-            }
-          }
-        }),
-      );
-      if (active) {
-        setLoadedAlbums(current => ({ ...current, ...next }));
-        setLoading(false);
-      }
-    };
-    void loadBatch();
-    return () => {
-      active = false;
-    };
-  }, [scopeId, visibleAlbumMessages]);
-
-  const items = useMemo<MediaTileItem[]>(() => {
-    const result: MediaTileItem[] = [];
-    for (const message of visibleAlbumMessages) {
-      const images = loadedAlbums[message.album.id];
-      if (!images || images.length === 0) continue;
-      const author = resolveMediaAuthor(message, contactName);
-      const formattedDate = formatMediaDate(message.creatoIl);
-      images.forEach((src, photoIndex) => {
-        result.push({
-          key: `${message.id}-${photoIndex}`,
-          messageId: message.id,
-          author,
-          formattedDate,
-          src,
-          alt: `Foto ${photoIndex + 1} di ${author} del ${formattedDate}`,
-          downloadName: `foto-${message.album.id}-${photoIndex + 1}.webp`,
-        });
-      });
-    }
-    return result;
-  }, [contactName, loadedAlbums, visibleAlbumMessages]);
-
-  const loadMoreAlbums = useCallback(() => {
-    setVisibleAlbumLimit(current =>
-      Math.min(albumMessages.length, current + ALBUM_BATCH_SIZE),
-    );
-  }, [albumMessages.length]);
-
-  const handleScroll = useCallback(
-    (event: UIEvent<HTMLDivElement>) => {
-      if (!hasMoreAlbums || loading) return;
-      const target = event.currentTarget;
-      const distanceFromBottom =
-        target.scrollHeight - target.clientHeight - target.scrollTop;
-      if (distanceFromBottom <= SCROLL_LOAD_THRESHOLD_PX) {
-        loadMoreAlbums();
-      }
-    },
-    [hasMoreAlbums, loadMoreAlbums, loading],
-  );
-
-  const openViewer = useCallback(
-    (index: number) => {
-      setViewerIndex(index);
-      if (hasMoreAlbums && index >= items.length - 3) {
-        loadMoreAlbums();
-      }
-    },
-    [hasMoreAlbums, items.length, loadMoreAlbums],
-  );
-  const closeViewer = useCallback(() => setViewerIndex(undefined), []);
-
-  const headingCount =
-    !hasMoreAlbums && items.length > 0 ? items.length : totalDeclaredPhotos;
-
+  const change = (e: ChangeEvent<HTMLInputElement>) =>
+    setQuery(e.currentTarget.value);
   return (
     <section className="chat-media-section" aria-label="Media condivisi">
       <h3 className="chat-media-heading">
-        {headingCount > 0 ? `Media (${headingCount})` : 'Media'}
+        {count ? 'Media (' + count + ')' : 'Media'}
       </h3>
-      {albumMessages.length === 0 ? (
-        <p className="contact-settings-description">
-          Nessuna foto condivisa in questa conversazione.
-        </p>
-      ) : loading && items.length === 0 ? (
-        <p role="status" className="contact-settings-description">
-          Caricamento foto…
-        </p>
-      ) : items.length === 0 ? (
-        <p className="contact-settings-description">
-          Foto non disponibili su questo dispositivo.
-        </p>
+      <div
+        className="media-sections"
+        role="group"
+        aria-label="Tipo di contenuto">
+        {sections.map(label => {
+          const choose = () => setSection(label);
+          return (
+            <Button
+              key={label}
+              variant="ghost"
+              aria-pressed={section === label}
+              onClick={choose}>
+              {label}
+            </Button>
+          );
+        })}
+      </div>
+      <TextInput
+        data-private-edit
+        type="search"
+        value={query}
+        placeholder="Cerca per testo, mese o mittente"
+        aria-label="Cerca nei media"
+        onChange={change}
+      />
+      {results.length ? (
+        <MediaPage
+          key={section + ':' + filter}
+          scopeId={scopeId}
+          messages={results}
+          section={section}
+          contactName={contactName}
+          onJumpToMessage={onJumpToMessage}
+        />
       ) : (
-        <div className="chat-media-scroll" onScroll={handleScroll}>
-          <div className="chat-media-grid">
-            {items.map((item, index) => (
-              <MediaTile
-                key={item.key}
-                item={item}
-                index={index}
-                onOpen={openViewer}
-                onJump={onJumpToMessage}
-              />
-            ))}
-          </div>
-          {hasMoreAlbums && (
-            <div className="chat-media-more">
-              <Button
-                type="button"
-                variant="secondary"
-                disabled={loading}
-                onClick={loadMoreAlbums}>
-                {loading ? 'Caricamento…' : 'Carica altre foto'}
-              </Button>
-            </div>
-          )}
-        </div>
-      )}
-      {viewerIndex !== undefined && (
-        <Suspense fallback={null}>
-          <PhotoViewer
-            photos={items}
-            index={viewerIndex}
-            onIndexChange={openViewer}
-            onClose={closeViewer}
-          />
-        </Suspense>
+        <p className="contact-settings-description">
+          {section === 'Foto e video' && !filter
+            ? 'Nessuna foto condivisa in questa conversazione.'
+            : 'Nessun risultato.'}
+        </p>
       )}
     </section>
   );
 };
 
-const ChatMediaSection = ({
-  contactName,
-  messages,
-  onJumpToMessage,
-  open,
-  scopeId,
-}: ChatMediaSectionProps) => {
-  if (!open) return null;
-  return (
-    <ChatMediaSectionBody
-      key={scopeId}
-      scopeId={scopeId}
-      messages={messages}
-      contactName={contactName}
-      onJumpToMessage={onJumpToMessage}
-    />
-  );
-};
-
+const ChatMediaSection = ({ open, ...props }: ChatMediaSectionProps) =>
+  open ? <ChatMediaSectionBody key={props.scopeId} {...props} /> : null;
 export default ChatMediaSection;

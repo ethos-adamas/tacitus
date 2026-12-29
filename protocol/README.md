@@ -20,7 +20,8 @@ Crate Rust `rlib`/`cdylib` condiviso tra backend (nativo) e client Web/PWA (comp
 
 ## Contratti e verifica formale
 
-- [`contracts/wire_v5_golden.json`](contracts/wire_v5_golden.json): contratto wire V5 condiviso (`"v": 5`, 41 frame client, 61 frame server, 25 limiti, 15 codici errore), verificato sia da `backend/tests/wire_contract.rs` sia da `frontend/src/infrastructure/relay/__test__/wireContract.test.ts`.
+- La versione 5.3.0 estende V5 con le funzionalità negoziate `group_roles` e `async_attachments`. Gli aggiornamenti firmati `group.roles.update` e `group.roles.updated` conservano il legame con il Creatore originale. Il contenuto cifrato `chat.attachment` rimanda ai blocchi descritti nell’[ADR 0005](../docs/adr/0005-asynchronous-attachments.md).
+- [`contracts/wire_v5_golden.json`](contracts/wire_v5_golden.json): contratto wire V5 condiviso (`"v": 5`, 42 frame client, 62 frame server, 27 limiti, 15 codici errore), verificato sia da `backend/tests/wire_contract.rs` sia da `frontend/src/infrastructure/relay/__test__/wireContract.test.ts`.
 - [`contracts/sframe_v5_vectors.json`](contracts/sframe_v5_vectors.json): vettori di test condivisi per SFrame v5 tra Rust e frontend TypeScript.
 - [`../formal/README.md`](../formal/README.md): specifiche e teoremi dimostrati meccanicamente in **Lean 4** (`Constants`, `WireV5`, `SigmaPQ`, `HybridRatchet`, `Relations`, `GroupMembership`, `OfflineQueue`, `PairingHlc`), verificati in CI contro le costanti Rust tramite `cargo test -p tacitus-backend --test lean_contract_drift`.
 

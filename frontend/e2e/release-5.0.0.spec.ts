@@ -1229,19 +1229,31 @@ test.describe('Tacitus 5.0.0 — Full Stack E2E Verification (#30, #31, #32, #33
       await expect(bobPlayer).toBeVisible({ timeout: 20_000 });
 
       // Track real HTMLAudioElement 'ended' and 'error' events on Bob's player
-      await bobPlayer.locator('audio').evaluate((audio: HTMLAudioElement) => {
+      await bob.page.evaluate(() => {
         const win = window as unknown as {
           __e2eVoiceEndedCount?: number;
           __e2eVoiceErrorEvents?: number;
         };
         win.__e2eVoiceEndedCount = 0;
         win.__e2eVoiceErrorEvents = 0;
-        audio.addEventListener('ended', () => {
-          win.__e2eVoiceEndedCount = (win.__e2eVoiceEndedCount ?? 0) + 1;
-        });
-        audio.addEventListener('error', () => {
-          win.__e2eVoiceErrorEvents = (win.__e2eVoiceErrorEvents ?? 0) + 1;
-        });
+        document.addEventListener(
+          'ended',
+          event => {
+            if (!(event.target instanceof HTMLAudioElement)) return;
+            if (event.target.error)
+              win.__e2eVoiceErrorEvents = (win.__e2eVoiceErrorEvents ?? 0) + 1;
+            win.__e2eVoiceEndedCount = (win.__e2eVoiceEndedCount ?? 0) + 1;
+          },
+          true,
+        );
+        document.addEventListener(
+          'error',
+          event => {
+            if (!(event.target instanceof HTMLAudioElement)) return;
+            win.__e2eVoiceErrorEvents = (win.__e2eVoiceErrorEvents ?? 0) + 1;
+          },
+          true,
+        );
       });
 
       const playButton = bobPlayer.locator('.voice-player-play');
@@ -1294,11 +1306,9 @@ test.describe('Tacitus 5.0.0 — Full Stack E2E Verification (#30, #31, #32, #33
         timeout: 5_000,
       });
       await expect(bobPlayer.locator('.voice-player-error')).toHaveCount(0);
-      expect(
-        await bobPlayer
-          .locator('audio')
-          .evaluate((audio: HTMLAudioElement) => audio.error),
-      ).toBeNull();
+      await expect(bob.page.locator('audio[data-voice-playback]')).toHaveCount(
+        0,
+      );
 
       // When: 2nd playback (replays cleanly after ended reset)
       await playButton.click();
@@ -1319,11 +1329,9 @@ test.describe('Tacitus 5.0.0 — Full Stack E2E Verification (#30, #31, #32, #33
         timeout: 5_000,
       });
       await expect(bobPlayer.locator('.voice-player-error')).toHaveCount(0);
-      expect(
-        await bobPlayer
-          .locator('audio')
-          .evaluate((audio: HTMLAudioElement) => audio.error),
-      ).toBeNull();
+      await expect(bob.page.locator('audio[data-voice-playback]')).toHaveCount(
+        0,
+      );
 
       // When: 3rd playback + scrub waveform -> still zero errors and reaches ended cleanly
       await playButton.click();
@@ -1383,16 +1391,15 @@ test.describe('Tacitus 5.0.0 — Full Stack E2E Verification (#30, #31, #32, #33
       // Then: zero .voice-player-error, audio.error === null, and zero native error events
       await expect(bobPlayer.locator('.voice-player-error')).toHaveCount(0);
       await expect(bobPlayer).not.toHaveAttribute('data-state', 'error');
-      const audioHealth = await bobPlayer
-        .locator('audio')
-        .evaluate((audio: HTMLAudioElement) => {
-          const win = window as unknown as { __e2eVoiceErrorEvents?: number };
-          return {
-            hasError: audio.error !== null,
-            errorEvents: win.__e2eVoiceErrorEvents ?? 0,
-          };
-        });
-      expect(audioHealth).toEqual({ hasError: false, errorEvents: 0 });
+      await expect(bob.page.locator('audio[data-voice-playback]')).toHaveCount(
+        0,
+      );
+      const errors = await bob.page.evaluate(
+        () =>
+          (window as unknown as { __e2eVoiceErrorEvents: number })
+            .__e2eVoiceErrorEvents,
+      );
+      expect(errors).toBe(0);
 
       await expectNoAlertsOrConsoleErrors([alice, bob], 'S2-Voice-MultiReplay');
     } finally {

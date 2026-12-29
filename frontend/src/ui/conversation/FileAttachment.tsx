@@ -19,6 +19,7 @@ import {
 } from '../../infrastructure/media/assetSyncBridge';
 import { loadFile } from '../../infrastructure/persistence/localPersistence';
 import { Button } from '../kit/Button';
+import { FilePreview } from './FilePreview';
 
 const EMPTY_SUBSCRIBE = () => () => {};
 const ZERO_SNAPSHOT = () => 0;
@@ -219,34 +220,42 @@ export const FileAttachmentCard = ({
   }, [downloading, performDownload, syncing]);
 
   return (
-    <div className="file-attachment">
-      <span className="file-attachment-icon" aria-hidden="true">
-        <FileText size={20} />
-      </span>
-      <span className="file-attachment-meta">
-        <strong title={file.name}>{file.name}</strong>
-        <small>{formatFileSize(file.size)}</small>
-        {syncing && (
-          <small className="media-sync-status" role="status">
-            Sincronizzazione file…
-          </small>
-        )}
-        {!syncing && error && (
-          <small className="error" role="alert">
-            {error}
-          </small>
-        )}
-      </span>
-      <Button
-        type="button"
-        variant="ghost"
-        className="icon-button file-attachment-download"
-        disabled={downloading || syncing}
-        onClick={handleDownload}
-        aria-label={`Scarica ${file.name}`}
-        title={`Scarica ${file.name}`}>
-        <Download size={18} aria-hidden="true" />
-      </Button>
-    </div>
+    <>
+      {' '}
+      <FilePreview
+        file={file}
+        scopeId={scopeId}
+        key={fileKey + ':' + syncRevision}
+      />
+      <div className="file-attachment">
+        <span className="file-attachment-icon" aria-hidden="true">
+          <FileText size={20} />
+        </span>
+        <span className="file-attachment-meta">
+          <strong title={file.name}>{file.name}</strong>
+          <small>{formatFileSize(file.size)}</small>
+          {syncing && (
+            <small className="media-sync-status" role="status">
+              Sincronizzazione file…
+            </small>
+          )}
+          {!syncing && error && (
+            <small className="error" role="alert">
+              {error}
+            </small>
+          )}
+        </span>
+        <Button
+          type="button"
+          variant="ghost"
+          className="icon-button file-attachment-download"
+          disabled={downloading || syncing}
+          onClick={handleDownload}
+          aria-label={`Scarica ${file.name}`}
+          title={`Scarica ${file.name}`}>
+          <Download size={18} aria-hidden="true" />
+        </Button>
+      </div>
+    </>
   );
 };

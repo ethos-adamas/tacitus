@@ -20,7 +20,7 @@ use crate::{
     domain::{
         chiamate::CallId,
         dispositivi::{DeviceId, PasskeyIdentita, RevocaDispositivo},
-        gruppi::{GroupId, MembroGruppoOnline, NomeGruppo, RevocaGruppo},
+        gruppi::{CambioRuolo, GroupId, MembroGruppoOnline, NomeGruppo, RevocaGruppo},
         identita::{IdentitaAutenticata, TacitusId},
         relazioni::{Blocco, IntentoDiContatto, Relazione},
         sessioni::{Presenza, SessionId, has_offline_delivery},
@@ -125,6 +125,8 @@ struct GruppoAttivo {
     creatore_id: TacitusId,
     creatore_identity_nickname: Option<String>,
     sessioni_online: HashMap<TacitusId, HashMap<DeviceId, SessioneMembroGruppo>>,
+    ruoli: Vec<CambioRuolo>,
+    firme_membri: HashMap<TacitusId, Vec<u8>>,
     membri_verificati: HashMap<TacitusId, MembroGruppoOnline>,
     inviti_pendenti: HashMap<TacitusId, InvitoGruppoPendente>,
     revoche: HashMap<TacitusId, RevocaGruppo>,
@@ -293,8 +295,10 @@ impl Relay {
             }
         }
         for gruppo in stato.gruppi {
+            let mut firme_membri = HashMap::new();
             let mut membri_verificati = HashMap::with_capacity(gruppo.membri.len());
             for membro in gruppo.membri {
+                firme_membri.insert(membro.tacitus_id.clone(), membro.firma);
                 membri_verificati.insert(
                     membro.tacitus_id.clone(),
                     MembroGruppoOnline {
@@ -329,6 +333,8 @@ impl Relay {
                 creatore_id: gruppo.creatore_id,
                 creatore_identity_nickname: gruppo.creatore_identity_nickname,
                 sessioni_online: HashMap::new(),
+                ruoli: gruppo.ruoli,
+                firme_membri,
                 membri_verificati,
                 inviti_pendenti,
                 revoche,

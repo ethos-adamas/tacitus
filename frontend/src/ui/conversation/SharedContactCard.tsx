@@ -205,7 +205,7 @@ const ShareContactRow = ({ contatto, onShare }: ShareContactRowProps) => {
   const handleClick = () =>
     onShare({ tacitusId: contatto.tacitusId, nickname: contatto.nickname });
   return (
-    <div className="group-member-row">
+    <div data-private className="group-member-row">
       <div className="group-member-meta">
         <div className="group-member-name">
           <strong>{displayName}</strong>

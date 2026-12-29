@@ -1,4 +1,4 @@
-# Relay Tacitus (v5.2.0)
+# Relay Tacitus (v5.3.0)
 
 Backend Rust Axum/Tokio zero-plaintext con persistenza minima su [`SqliteStore`](src/infrastructure/storage/sqlite/mod.rs). Verifica identità e firme composite post-quantistiche **Suite `0x05`** (`ECDSA P-256 + ML-DSA-65`), coordina richieste di contatto, relazioni, blocchi, gruppi, dispositivi collegati, sottoscrizioni Web Push e segnalazione chiamate WebRTC, instrada body opachi e custodisce temporaneamente payload cifrati offline con TTL di 7 giorni. Non cifra, non decifra, non conserva testo in chiaro né metadati applicativi nei log, ed esclude `ml-kem` / `client-crypto` a tempo di compilazione (`default-features = false`).
 
@@ -6,14 +6,15 @@ Per il linguaggio di dominio e le note architetturali complete vedi [`CONTEXT.md
 
 ## Protocollo Wire V5 e capacità principali
 
-- **Wire V5 (`"v": 5`)**: contratto spec-driven verificato contro `../protocol/contracts/wire_v5_golden.json` (`41` frame client, `61` frame server, `25` limiti, `15` codici errore), con limiti dimensionati per il traffico PQ (`64 KiB` body relay, `96 KiB` coda offline, `128 KiB` frame WebSocket). La verifica crittografica PQ in ingresso viene scaricata su `tokio::task::spawn_blocking` prima di entrare nel `RelayActor`.
+- **Wire V5 (`"v": 5`)**: contratto spec-driven verificato contro `../protocol/contracts/wire_v5_golden.json` (`42` frame client, `62` frame server, `27` limiti, `15` codici errore), con limiti dimensionati per il traffico PQ (`64 KiB` body relay, `96 KiB` coda offline, `128 KiB` frame WebSocket). La verifica crittografica PQ in ingresso viene scaricata su `tokio::task::spawn_blocking` prima di entrare nel `RelayActor`.
 - **Richieste di contatto asincrone (`contact.request`)**: funzionano anche con destinatario offline (persistite in `contact_requests`, TTL 7 giorni), protette da Proof-of-Work SHA-256 a `16` bit, rate limit scorrevole (`10` richieste / `10` minuti → `rate_limited`), limite di `5` richieste uscenti e `10` entranti pendenti; due richieste reciproche si associano automaticamente.
 - **Multi-dispositivo paritario (`1..=5` dispositivi)**: tutte le sessioni `(tacitus_id, device_id)` operano alla pari con routing mirato per `device_id`, presenza aggregata, pairing QR v3 commitment-gated (`device.pairing.publish` / `device.pairing.fetch` su `pairing_prekeys` e `pairing_key_bundles` con TTL `600 s`), autorizzazione/revoca dispositivi (Suite `0x05` o Passkey WebAuthn `ES256` opzionale) e sync cifrato `device.sync.send`.
 - **Coda offline e Gruppi persistenti**: `offline_queue` per destinatario/dispositivo con TTL `7 giorni` (`604.800 s`), massimo `200` messaggi (`kind = 'message'`), riserva di `64` frame di controllo (`kind = 'control'`), massimo `200` eventi di sincronizzazione per dispositivo (`kind = 'sync'`) e cancellazione *write-before-delete* prima di `queue.drained`. Gruppi (`group_rooms`, `group_members`, `group_invites`, `group_revocations`, `group_dissolutions`) con verifica firme Suite `0x05` del Creatore e paginazione revoche (`group.revocations.sync`).
 - **Media cifrati E2EE e chiamate WebRTC**:
   - `/api/v5/media/voice` (e `/ws/media/voice`): upload/download blob vocali cifrati (`max 2 MiB`, TTL `7 giorni`, rate limit `20` upload/min e `120` download/min per `TacitusId`);
   - `/api/v5/media/sync` (e `/ws/media/sync`): blob cifrati per sync media multi-dispositivo (`max 5 MiB`, TTL `7 giorni`, rate limit `60` upload/min e `180` download/min per `TacitusId`);
-  - entrambi protetti da Bearer `media_token` HMAC;
+  - `/api/v5/media/attachment/{digest}` e `/ws/media/attachment/{digest}` per blocchi cifrati fino a 1 MiB, conservati fino a 7 giorni. La quota complessiva è 128 MiB e il limite è 4.096 blocchi. Vedi [ADR 0005](../docs/adr/0005-asynchronous-attachments.md).
+  - I tre servizi richiedono il Bearer `media_token` HMAC.
   - segnalazione online-only per chiamate 1:1 (`call.*`, con `answered_elsewhere`) e di gruppo (`group.call.*`, fino a `8` partecipanti) + fornitura di `ice_servers` STUN e credenziali TURN temporanee RFC 5389 in `auth.ready`.
 - **Web Push asincrono**: worker separato dal `RelayActor` con RFC 8291 (`aes128gcm`), VAPID ES256 (RFC 8292), payload generico zero-PII, coalescing `5 s`, protezione anti-SSRF con DNS IP pinning e pulizia automatica su HTTP `404`/`410`.
 
@@ -47,7 +48,7 @@ cargo test -p tacitus-backend --test lean_contract_drift
 - `VAPID_PUBLIC_KEY`, `VAPID_PRIVATE_KEY`, `VAPID_SUBJECT`: configurazione opzionale Web Push RFC 8291 + VAPID ES256 (una configurazione parziale blocca l'avvio);
 - `ICE_STUN_URLS`: lista CSV di URL `stun:`/`stuns:` (se omessa usa STUN pubblici predefiniti; se esplicitamente vuota disabilita STUN);
 - `TURN_URLS`, `TURN_SECRET`: URL `turn:`/`turns:` e segreto condiviso per generare credenziali TURN temporanee RFC 5389 (impostare insieme; configurazione parziale rifiutata);
-- `MEDIA_TOKEN_SECRET`: segreto HMAC opzionale per firmare i Bearer `media_token` degli endpoint `/api/v5/media/{voice,sync}`;
+- `MEDIA_TOKEN_SECRET`: segreto HMAC opzionale per firmare i Bearer `media_token` degli endpoint `/api/v5/media/{voice,sync,attachment}`;
 - `METRICS_LISTEN_ADDR`: listener interno Prometheus zero-PII `GET /metrics` (default `0.0.0.0:9090`; vuoto per disabilitarlo; mai esposto su `:3000`);
 - `TRUSTED_PROXY_IPS`: IP esatti dei reverse proxy autorizzati per leggere `X-Forwarded-For` da destra verso sinistra.
 

@@ -26,6 +26,7 @@ import { identitaLocaleAssente } from '../store/identitaLocaleSlice';
 import type { StartListening } from '../store/listenerMiddleware';
 import type { AppStore } from '../store/rootReducer';
 import { sendEncryptedPeerContentFrame } from './sendEncryptedPeerFrame';
+import type { AttachmentInbox } from './allegati';
 
 export type DirectTransferFrameBase = {
   id: string;
@@ -121,7 +122,11 @@ export type DirectOfferTransferController<TInput> = Readonly<{
   respond: (peer: TacitusId, accepted: boolean) => void;
   rejectAndBlock: (peer: TacitusId) => void;
   send: (peer: TacitusId, input: TInput) => Promise<boolean>;
-  receive: (peer: TacitusId, content: string) => Promise<boolean>;
+  receive: (
+    peer: TacitusId,
+    content: string,
+    inbox?: AttachmentInbox,
+  ) => Promise<boolean>;
   cancel: (peer?: TacitusId, notifyPeer?: boolean) => void;
   registerListeners: (
     startListening: StartListening,
@@ -392,6 +397,7 @@ export const createDirectOfferTransferController = <
   const receive = async (
     peer: TacitusId,
     content: string,
+    inbox?: AttachmentInbox,
   ): Promise<boolean> => {
     let frame: TFrame | undefined;
     if (strategy.reportParseErrors) {
@@ -407,6 +413,15 @@ export const createDirectOfferTransferController = <
     if (!frame) return false;
 
     const kind = strategy.classifyFrame(frame);
+    if (
+      (kind === 'answer' || kind === 'cancel') &&
+      inbox?.controlloAllegato(
+        peer,
+        frame.id,
+        kind === 'cancel' ? 'cancel' : strategy.isAcceptedAnswer(frame),
+      )
+    )
+      return true;
 
     if (kind === 'offer') {
       const busy =

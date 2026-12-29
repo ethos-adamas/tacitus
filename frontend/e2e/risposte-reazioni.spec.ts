@@ -262,8 +262,14 @@ test.describe('Tacitus 2.1.0 — Risposte, Reazioni, Foto di Gruppo & Mobile UX'
     const bobPopover = bob.page.locator('.message-context-popover');
     await expect(bobPopover.locator('.reaction-bar-emoji')).toHaveCount(6);
     const bobActions = bobPopover.locator('.message-context-actions button');
-    await expect(bobActions).toHaveCount(2);
-    await expect(bobActions).toHaveText(['Rispondi', 'Fissa messaggio']);
+    await expect(bobActions).toHaveText([
+      'Rispondi',
+      'Copia testo',
+      'Inoltra',
+      'Salva nei messaggi salvati',
+      'Seleziona',
+      'Fissa messaggio',
+    ]);
 
     await bobActions.filter({ hasText: 'Rispondi' }).click();
     await expect(bob.page.locator('.reply-banner')).toContainText(
@@ -685,13 +691,16 @@ test.describe('Tacitus 2.1.0 — Risposte, Reazioni, Foto di Gruppo & Mobile UX'
     expect(selectability.behindUserSelect).toBe('none');
 
     const mobileActions = alice.page.locator('.message-context-actions button');
-    await expect(mobileActions).toHaveCount(2);
-    await expect(mobileActions).toHaveText(['Rispondi', 'Fissa messaggio']);
-    for (const forbidden of [
-      'Copia',
+    await expect(mobileActions).toHaveText([
+      'Rispondi',
+      'Copia testo',
       'Inoltra',
-      'Elimina',
+      'Salva nei messaggi salvati',
       'Seleziona',
+      'Fissa messaggio',
+    ]);
+    for (const forbidden of [
+      'Elimina',
       'Copy',
       'Pin',
       'Forward',

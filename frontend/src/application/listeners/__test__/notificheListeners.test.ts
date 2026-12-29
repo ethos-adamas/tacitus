@@ -23,6 +23,10 @@ import {
   notificaMessaggioRichiesta,
   notificaRichiestaContattoRichiesta,
 } from '../../store/eventi';
+import {
+  muteContattiAggiornato,
+  preferenzeChatReducer,
+} from '../../store/preferenzeChatSlice';
 import { feedbackReducer } from '../../store/feedbackSlice';
 import { gruppiReducer } from '../../store/gruppiSlice';
 import type { StartListening } from '../../store/listenerMiddleware';
@@ -81,6 +85,7 @@ const setupStore = () => {
       messaggiSalvati: messaggiSalvatiReducer,
       navigazione: navigazioneReducer,
       notifiche: notificheReducer,
+      preferenzeChat: preferenzeChatReducer,
     },
     middleware: getDefaultMiddleware =>
       getDefaultMiddleware().prepend(middleware.middleware),
@@ -105,6 +110,40 @@ describe('listener delle notifiche', () => {
 
   afterEach(() => {
     vi.restoreAllMocks();
+  });
+
+  it('sospende avviso e suono per il solo contatto silenziato fino alla scadenza', async () => {
+    // Given
+    const store = setupStore();
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(1000);
+    store.dispatch(
+      notificheConfigurate({
+        abilitate: true,
+        permesso: 'granted',
+        suonoAbilitato: true,
+      }),
+    );
+    store.dispatch(
+      muteContattiAggiornato({ contatti: [ALICE_ID], finoA: 2000 }),
+    );
+
+    // When
+    store.dispatch(notificaMessaggioRichiesta(ALICE_ID));
+    await Promise.resolve();
+    expect(showMessageNotificationMock).not.toHaveBeenCalled();
+    expect(playNotificationSoundMock).not.toHaveBeenCalled();
+    store.dispatch(
+      notificaMessaggioRichiesta(
+        parseTacitusId('2G2DX-6P175-0PJ6E-Q37T0-Q94YJA'),
+      ),
+    );
+    clock.mockReturnValue(2000);
+    store.dispatch(notificaMessaggioRichiesta(ALICE_ID));
+    await Promise.resolve();
+
+    // Then
+    expect(showMessageNotificationMock).toHaveBeenCalledTimes(2);
+    expect(playNotificationSoundMock).toHaveBeenCalledTimes(2);
   });
 
   it('riproduce il suono solo quando scatta la notifica desktop e suonoAbilitato è attivo', async () => {

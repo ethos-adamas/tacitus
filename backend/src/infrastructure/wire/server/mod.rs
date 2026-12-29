@@ -23,7 +23,7 @@ use super::{
 
 pub use chiamate::{IceServerConfigWire, PartecipanteChiamataGruppoWire};
 pub use dispositivi::{DispositivoWire, PasskeyIdentitaWire, RevocaDispositivoWire};
-pub use gruppi::{MembroGruppoWire, RevocaGruppoWire};
+pub use gruppi::{CambioRuoloWire, MembroGruppoWire, RevocaGruppoWire};
 
 pub const TIPI_FRAME_SERVER_WIRE: &[&str] = &[
     "auth.challenge",
@@ -86,6 +86,7 @@ pub const TIPI_FRAME_SERVER_WIRE: &[&str] = &[
     "group.call.participant_joined",
     "group.call.participant_left",
     "group.call.signal",
+    "group.roles.updated",
     "error",
 ];
 
@@ -225,6 +226,14 @@ pub enum FrameServer {
         )]
         body: Arc<str>,
     },
+    #[serde(rename = "group.roles.updated")]
+    RuoliGruppoAggiornati {
+        v: u8,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        request_id: Option<String>,
+        group_id: String,
+        changes: Vec<CambioRuoloWire>,
+    },
     #[serde(rename = "group.state")]
     StatoGruppo {
         v: u8,
@@ -232,6 +241,8 @@ pub enum FrameServer {
         group_id: String,
         group_name: String,
         creator_id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        role_revision: Option<usize>,
         members: Vec<MembroGruppoWire>,
         revocations: Vec<RevocaGruppoWire>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -285,6 +296,8 @@ pub enum FrameServer {
         group_id: String,
         target_id: String,
         epoch: u64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        issuer_id: Option<String>,
         revocation_signature: String,
     },
     #[serde(rename = "group.dissolved")]
@@ -299,6 +312,8 @@ pub enum FrameServer {
         group_id: String,
         group_name: String,
         creator_id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        founder_id: Option<String>,
         creator_nickname: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         creator_identity_nickname: Option<String>,
@@ -659,6 +674,7 @@ impl FrameServer {
             Self::HandshakeRicevuto { .. } => "handshake.received",
             Self::MessaggioInviato { .. } => "message.sent",
             Self::MessaggioRicevuto { .. } => "message.received",
+            Self::RuoliGruppoAggiornati { .. } => "group.roles.updated",
             Self::StatoGruppo { .. } => "group.state",
             Self::RevocheGruppoSincronizzate { .. } => "group.revocations.synced",
             Self::MembroGruppoOnline { .. } => "group.member.online",

@@ -56,6 +56,7 @@ export type AzioneGruppoRelay =
   | 'invite-send'
   | 'invite-cancel'
   | 'invite-respond'
+  | 'role-update'
   | 'member-remove'
   | 'delete'
   | 'leave'
@@ -281,6 +282,14 @@ export type RelayCommands = {
   inviaInvitoGruppo: (params: InviaInvitoGruppoPayload) => void;
   annullaInvitoGruppo: (groupId: GroupId, targetId: TacitusId) => void;
   rispondiInvitoGruppo: (groupId: GroupId, accepted: boolean) => void;
+  aggiornaRuoloGruppo?: (params: {
+    groupId: GroupId;
+    targetId: TacitusId;
+    azione: import('../../domain/ruoliGruppo').AzioneRuolo;
+    epocaMembro: number;
+    revisione: number;
+    firma: string;
+  }) => void;
   rimuoviMembroGruppo: (params: RimuoviMembroGruppoPayload) => void;
   eliminaGruppo: (groupId: GroupId, dissolutionSignature: string) => void;
   abbandonaGruppo: (groupId: GroupId) => void;
@@ -989,6 +998,24 @@ export const createRelayConnection = ({
     },
     rimuoviContatto: tacitusId =>
       send('contact.remove', { tacitus_id: tacitusId }),
+    aggiornaRuoloGruppo: params => {
+      sendGroup(
+        'group.roles.update',
+        {
+          group_id: params.groupId,
+          target_id: params.targetId,
+          action: params.azione,
+          revision: params.revisione,
+          member_epoch: params.epocaMembro,
+          signature: params.firma,
+        },
+        {
+          groupId: params.groupId,
+          azione: 'role-update',
+          targetId: params.targetId,
+        },
+      );
+    },
     rimuoviMembroGruppo: params => {
       sendGroup(
         'group.member.remove',

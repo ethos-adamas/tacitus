@@ -104,6 +104,39 @@ async fn connect_auth(
     seed: u8,
     blocks: Vec<&str>,
 ) -> (WsStream, HybridSigningKey, IdentityDocument) {
+    connect_auth_with_features(
+        address,
+        nickname,
+        seed,
+        blocks,
+        &["reconnect_receipt", "groups"],
+    )
+    .await
+}
+
+async fn connect_auth_with_roles(
+    address: SocketAddr,
+    nickname: &str,
+    seed: u8,
+    blocks: Vec<&str>,
+) -> (WsStream, HybridSigningKey, IdentityDocument) {
+    connect_auth_with_features(
+        address,
+        nickname,
+        seed,
+        blocks,
+        &["reconnect_receipt", "groups", "group_roles"],
+    )
+    .await
+}
+
+async fn connect_auth_with_features(
+    address: SocketAddr,
+    nickname: &str,
+    seed: u8,
+    blocks: Vec<&str>,
+    features: &[&str],
+) -> (WsStream, HybridSigningKey, IdentityDocument) {
     let mut request = format!("ws://{address}/ws").into_client_request().unwrap();
     request
         .headers_mut()
@@ -127,7 +160,7 @@ async fn connect_auth(
             "nickname": nickname,
             "public_key": URL_SAFE_NO_PAD.encode(doc.public_key()),
             "signature": URL_SAFE_NO_PAD.encode(&signature),
-            "features": ["reconnect_receipt", "groups"],
+            "features": features,
         }),
     )
     .await;
@@ -2575,5 +2608,343 @@ async fn group_duplicate_revocations_in_same_frame_keep_highest_epoch_and_reject
     assert_eq!(bob_err2["type"], "error");
     assert_eq!(bob_err2["code"], "group_member_revoked");
 
+    server.stop().await;
+}
+
+fn role_change(
+    key: &HybridSigningKey,
+    gid: &str,
+    actor: &IdentityDocument,
+    target: &IdentityDocument,
+    action: &str,
+    revision: u64,
+) -> Value {
+    let actor_id = format_tacitus_id(actor.id());
+    let target_id = format_tacitus_id(target.id());
+    let payload =
+        format!("tacitus/group-role/v5\0{gid}\0{actor_id}\0{target_id}\0{action}\0{revision}\01");
+    json!({"v": 5, "type":"group.roles.update", "request_id":"role", "group_id":gid, "target_id":target_id,
+        "action":action,"revision":revision,"member_epoch":1,
+        "signature":URL_SAFE_NO_PAD.encode(key.sign(payload.as_bytes()).unwrap())})
+}
+
+#[test]
+fn il_cambio_ruolo_verificato_resta_vincolato_alla_sessione_del_firmatario() {
+    use tacitus_backend::{
+        domain::gruppi::ModificaRuoloVerificata,
+        infrastructure::wire::{FrameClient, parse_frame_client},
+    };
+
+    // Given: Alice ha firmato una promozione per Bob.
+    let (alice, ad) = identity_for(31, "alice");
+    let (_, bd) = identity_for(32, "bob");
+    let mittente = TacitusId::from_bytes(*ad.id());
+    let gid = format_group_id(&[0x74; 16]);
+    let frame = role_change(&alice, &gid, &ad, &bd, "promote", 1);
+    let FrameClient::AggiornaRuoloGruppo {
+        group_id, modifica, ..
+    } = parse_frame_client(&frame.to_string()).unwrap()
+    else {
+        panic!("atteso un cambio ruolo");
+    };
+    let verificata = ModificaRuoloVerificata::verifica(
+        group_id.clone(),
+        mittente.clone(),
+        ad.public_key().to_vec(),
+        modifica.clone(),
+    )
+    .unwrap();
+
+    // When: l'actor confronta il comando con l'Identità della sessione corrente.
+    let sessione = |id, chiave: &[u8]| {
+        IdentitaAutenticata::new(id, "alice".to_owned(), chiave.to_vec()).unwrap()
+    };
+    let diversa = sessione(TacitusId::from_bytes(*bd.id()), ad.public_key());
+    let cambiata = sessione(mittente.clone(), bd.public_key());
+    let originale = sessione(mittente, ad.public_key());
+
+    // Then: devono coincidere sia il Tacitus ID sia la chiave pubblica.
+    assert!(verificata.clone().per_identita(&diversa).is_err());
+    assert!(verificata.clone().per_identita(&cambiata).is_err());
+    assert_eq!(
+        verificata.per_identita(&originale).unwrap(),
+        (group_id, modifica)
+    );
+}
+
+#[tokio::test]
+async fn la_firma_del_cambio_ruolo_precede_la_consultazione_del_gruppo() {
+    // Given: il Gruppo non esiste, ma la sessione è autenticata.
+    let server = TestServer::start().await;
+    let (mut socket, alice, ad) =
+        connect_auth_with_roles(server.address, "alice", 31, vec![]).await;
+    let (bob, bd) = identity_for(32, "bob");
+    let gid = format_group_id(&[0x74; 16]);
+
+    // When: la prima firma non appartiene all'Identità della sessione.
+    send_json(&mut socket, role_change(&bob, &gid, &ad, &bd, "promote", 1)).await;
+    let rifiuto = read_frame(&mut socket).await;
+    send_json(
+        &mut socket,
+        role_change(&alice, &gid, &ad, &bd, "promote", 1),
+    )
+    .await;
+    let esito = read_frame(&mut socket).await;
+
+    // Then: solo il comando con firma valida raggiunge il controllo sul Gruppo.
+    assert_eq!(rifiuto["request_id"], "role");
+    assert_eq!(rifiuto["code"], "invalid_request");
+    assert_eq!(esito["code"], "group_unavailable");
+    drop(socket);
+    server.stop().await;
+}
+
+#[tokio::test]
+async fn ruoli_firmati_delegano_inviti_e_trasferiscono_la_proprieta() {
+    // Given: due membri con certificati V5 precedenti all'introduzione dei ruoli.
+    let server = TestServer::start().await;
+    let (mut alice, a, ad) = connect_auth_with_roles(server.address, "alice", 11, vec![]).await;
+    let (mut bob, b, bd) = connect_auth_with_roles(server.address, "bob", 12, vec![]).await;
+    let (mut legacy, _, legacy_doc) = connect_auth(server.address, "legacy", 13, vec![]).await;
+    let bytes = [0x73; 16];
+    let gid = format_group_id(&bytes);
+    let nome = "Progetto";
+    for (socket, member) in [
+        (&mut alice, &ad),
+        (&mut bob, &bd),
+        (&mut legacy, &legacy_doc),
+    ] {
+        let cert = sign_member(&a, &bytes, &ad, member, 1, nome);
+        send_json(
+            socket,
+            group_join_frame("join", &gid, nome, &ad, 1, &cert, vec![]),
+        )
+        .await;
+        assert_eq!(read_frame(socket).await["type"], "group.state");
+    }
+    assert_eq!(read_frame(&mut alice).await["type"], "group.member.online");
+    for socket in [&mut alice, &mut bob] {
+        assert_eq!(read_frame(socket).await["type"], "group.member.online");
+    }
+    // When: solo la proprietaria può autorizzare il cambio di ruolo.
+    send_json(&mut bob, role_change(&b, &gid, &bd, &ad, "transfer", 1)).await;
+    assert_eq!(read_frame(&mut bob).await["type"], "error");
+    let grant = role_change(&a, &gid, &ad, &bd, "promote", 1);
+    send_json(&mut alice, grant.clone()).await;
+    for socket in [&mut alice, &mut bob] {
+        let roles = read_frame(socket).await;
+        assert_eq!(roles["type"], "group.roles.updated", "{roles}");
+        assert_eq!(roles["changes"][0]["revision"], 1);
+    }
+    // Then: un replay non cambia i permessi e il nuovo proprietario può sciogliere il gruppo.
+    send_json(&mut alice, grant).await;
+    assert_eq!(read_frame(&mut alice).await["type"], "error");
+    send_json(&mut alice, role_change(&a, &gid, &ad, &bd, "transfer", 2)).await;
+    for socket in [&mut alice, &mut bob] {
+        assert_eq!(read_frame(socket).await["changes"][0]["revision"], 2);
+    }
+    send_json(&mut alice, role_change(&a, &gid, &ad, &bd, "promote", 3)).await;
+    assert_eq!(read_frame(&mut alice).await["type"], "error");
+    send_json(&mut bob,json!({"v":5,"type":"group.delete","group_id":gid,"request_id":"delete","dissolution_signature":sign_dissolve(&b,&bytes,&bd)})).await;
+    assert_eq!(read_frame(&mut bob).await["type"], "group.deleted");
+    assert_eq!(read_frame(&mut alice).await["type"], "group.dissolved");
+    // Il client V5 senza group_roles riceve solo i tipi di frame già conosciuti.
+    assert_eq!(read_frame(&mut legacy).await["type"], "group.dissolved");
+    drop((alice, bob, legacy));
+    server.stop().await;
+}
+
+#[tokio::test]
+async fn amministratori_multipli_inviti_firmati_e_protezione_dei_ruoli_sulle_riconnessioni() {
+    // Given: Alice, Bob e Carol con certificati originari; Dave non è ancora nel gruppo.
+    let server = TestServer::start().await;
+    let (mut alice, a, ad) = connect_auth_with_roles(server.address, "alice", 21, vec![]).await;
+    let (mut bob, b, bd) = connect_auth_with_roles(server.address, "bob", 22, vec![]).await;
+    let (mut carol, c, cd) = connect_auth_with_roles(server.address, "carol", 23, vec![]).await;
+    let (mut dave, _, dd) = connect_auth_with_roles(server.address, "dave", 24, vec![]).await;
+    let bytes = [0x57; 16];
+    let gid = format_group_id(&bytes);
+    let nome = "Laboratorio";
+    for (socket, member) in [(&mut alice, &ad), (&mut bob, &bd), (&mut carol, &cd)] {
+        let cert = sign_member(&a, &bytes, &ad, member, 1, nome);
+        send_json(
+            socket,
+            group_join_frame("join", &gid, nome, &ad, 1, &cert, vec![]),
+        )
+        .await;
+        assert_eq!(read_frame(socket).await["type"], "group.state");
+    }
+    for socket in [&mut alice, &mut bob] {
+        assert_eq!(read_frame(socket).await["type"], "group.member.online");
+    }
+    assert_eq!(read_frame(&mut alice).await["type"], "group.member.online");
+    let mut invalid = role_change(&a, &gid, &ad, &bd, "promote", 1);
+    invalid["target_id"] = json!(format_tacitus_id(cd.id()));
+    send_json(&mut alice, invalid).await;
+    assert_eq!(read_frame(&mut alice).await["type"], "error");
+    // When: la proprietaria nomina due amministratori. Nessuno dei due può rimuovere l'altro.
+    for (revision, doc) in [(1, &bd), (2, &cd)] {
+        send_json(
+            &mut alice,
+            role_change(&a, &gid, &ad, doc, "promote", revision),
+        )
+        .await;
+        for socket in [&mut alice, &mut bob, &mut carol] {
+            assert_eq!(read_frame(socket).await["type"], "group.roles.updated");
+        }
+    }
+    let kick = |key: &HybridSigningKey, by: &IdentityDocument, target: &IdentityDocument| {
+        json!({
+            "v":5,"type":"group.member.remove","request_id":"kick","group_id":gid,"target_id":format_tacitus_id(target.id()),
+            "epoch":2,"revocation_signature":sign_revoke(key,&bytes,by,target,2)
+        })
+    };
+    for target in [&ad, &bd] {
+        send_json(&mut carol, kick(&c, &cd, target)).await;
+        assert_eq!(read_frame(&mut carol).await["type"], "error");
+    }
+    // Then: Dave entra con l'invito di Bob e riceve la catena dei ruoli prima del roster.
+    let cert = sign_member(&b, &bytes, &bd, &dd, 1, nome);
+    send_json(
+        &mut bob,
+        group_invite_frame("inv", &gid, nome, &bd, &dd, 1, &cert),
+    )
+    .await;
+    assert_eq!(read_frame(&mut bob).await["type"], "group.invite.sent");
+    let inv = read_frame(&mut dave).await;
+    assert_eq!(inv["founder_id"], format_tacitus_id(ad.id()));
+    assert_eq!(inv["creator_id"], format_tacitus_id(bd.id()));
+    send_json(&mut dave,json!({"v":5,"type":"group.invite.respond","request_id":"accept","group_id":gid,"accepted":true})).await;
+    assert_eq!(
+        read_frame(&mut dave).await["changes"]
+            .as_array()
+            .unwrap()
+            .len(),
+        2
+    );
+    assert_eq!(read_frame(&mut dave).await["role_revision"], 2);
+    assert_eq!(read_frame(&mut bob).await["type"], "group.invite.accepted");
+    for socket in [&mut alice, &mut bob, &mut carol] {
+        assert_eq!(read_frame(socket).await["type"], "group.member.online");
+    }
+    // When: Bob perde il ruolo. La firma già accettata resta valida, una nuova firma no.
+    send_json(&mut alice, role_change(&a, &gid, &ad, &bd, "demote", 3)).await;
+    for socket in [&mut alice, &mut bob, &mut carol, &mut dave] {
+        assert_eq!(read_frame(socket).await["type"], "group.roles.updated");
+    }
+    send_json(&mut bob, kick(&b, &bd, &dd)).await;
+    assert_eq!(read_frame(&mut bob).await["type"], "error");
+    let new_cert = sign_member(&b, &bytes, &bd, &dd, 4, nome);
+    send_json(
+        &mut dave,
+        group_join_frame("new", &gid, nome, &bd, 4, &new_cert, vec![]),
+    )
+    .await;
+    assert_eq!(read_frame(&mut dave).await["type"], "error");
+    send_json(
+        &mut dave,
+        group_join_frame("existing", &gid, nome, &bd, 1, &cert, vec![]),
+    )
+    .await;
+    assert_eq!(
+        read_frame(&mut dave).await["changes"]
+            .as_array()
+            .unwrap()
+            .len(),
+        3
+    );
+    assert_eq!(
+        read_frame(&mut dave).await["creator_id"],
+        format_tacitus_id(bd.id())
+    );
+    // Then: l'amministratrice rimasta può revocare Dave e l'identità che ha firmato resta verificabile.
+    send_json(&mut carol, kick(&c, &cd, &dd)).await;
+    for socket in [&mut alice, &mut bob, &mut carol, &mut dave] {
+        assert_eq!(
+            read_frame(socket).await["issuer_id"],
+            format_tacitus_id(cd.id())
+        );
+    }
+    send_json(
+        &mut dave,
+        group_join_frame("replay", &gid, nome, &bd, 1, &cert, vec![]),
+    )
+    .await;
+    assert_eq!(read_frame(&mut dave).await["code"], "group_member_revoked");
+    drop((alice, bob, carol, dave));
+    server.stop().await;
+}
+
+#[tokio::test]
+async fn ruoli_decaduti_annullano_inviti_e_permettono_il_reinvito_immediato() {
+    // Given: Alice ha delegato Bob, Carol è ancora esterna al gruppo.
+    let server = TestServer::start().await;
+    let (mut alice, a, ad) = connect_auth_with_roles(server.address, "alice", 31, vec![]).await;
+    let (mut bob, b, bd) = connect_auth_with_roles(server.address, "bob", 32, vec![]).await;
+    let (mut carol, _, cd) = connect_auth_with_roles(server.address, "carol", 33, vec![]).await;
+    let bytes = [0x59; 16];
+    let gid = format_group_id(&bytes);
+    let nome = "Laboratorio";
+    for (socket, member) in [(&mut alice, &ad), (&mut bob, &bd)] {
+        let cert = sign_member(&a, &bytes, &ad, member, 1, nome);
+        send_json(
+            socket,
+            group_join_frame("join", &gid, nome, &ad, 1, &cert, vec![]),
+        )
+        .await;
+        assert_eq!(read_frame(socket).await["type"], "group.state");
+    }
+    assert_eq!(read_frame(&mut alice).await["type"], "group.member.online");
+    send_json(&mut alice, role_change(&a, &gid, &ad, &bd, "promote", 1)).await;
+    for socket in [&mut alice, &mut bob] {
+        assert_eq!(read_frame(socket).await["type"], "group.roles.updated");
+    }
+
+    // When: Bob invita Carol e viene retrocesso, poi Alice invita Carol e cede il gruppo.
+    for (revision, action, key, issuer) in [(2, "demote", &b, &bd), (3, "transfer", &a, &ad)] {
+        let cert = sign_member(key, &bytes, issuer, &cd, 1, nome);
+        let sender = if revision == 2 { &mut bob } else { &mut alice };
+        send_json(
+            sender,
+            group_invite_frame("inv", &gid, nome, issuer, &cd, 1, &cert),
+        )
+        .await;
+        assert_eq!(read_frame(sender).await["type"], "group.invite.sent");
+        assert_eq!(
+            read_frame(&mut carol).await["creator_id"],
+            format_tacitus_id(issuer.id())
+        );
+        send_json(
+            &mut alice,
+            role_change(&a, &gid, &ad, &bd, action, revision),
+        )
+        .await;
+        for socket in [&mut alice, &mut bob] {
+            assert_eq!(read_frame(socket).await["type"], "group.roles.updated");
+        }
+        // Then: il relay avvisa entrambi e rifiuta l'accettazione dell'invito ormai scaduto.
+        let sender = if revision == 2 { &mut bob } else { &mut alice };
+        for socket in [sender, &mut carol] {
+            assert_eq!(read_frame(socket).await["type"], "group.invite.cancelled");
+        }
+        send_json(&mut carol,json!({"v":5,"type":"group.invite.respond","request_id":"stale","group_id":gid,"accepted":true})).await;
+        assert_eq!(read_frame(&mut carol).await["type"], "error");
+    }
+    // Then: il nuovo proprietario può subito reinvitare Carol e l'ammissione riesce.
+    let cert = sign_member(&b, &bytes, &bd, &cd, 1, nome);
+    send_json(
+        &mut bob,
+        group_invite_frame("inv", &gid, nome, &bd, &cd, 1, &cert),
+    )
+    .await;
+    assert_eq!(read_frame(&mut bob).await["type"], "group.invite.sent");
+    assert_eq!(
+        read_frame(&mut carol).await["creator_id"],
+        format_tacitus_id(bd.id())
+    );
+    send_json(&mut carol,json!({"v":5,"type":"group.invite.respond","request_id":"accept","group_id":gid,"accepted":true})).await;
+    assert_eq!(read_frame(&mut carol).await["type"], "group.roles.updated");
+    assert_eq!(read_frame(&mut carol).await["type"], "group.state");
+    drop((alice, bob, carol));
     server.stop().await;
 }

@@ -75,7 +75,7 @@ const sameImages = (
   left.length === right.length &&
   left.every((value, index) => value === right[index]);
 
-const pruneOffWindowAlbums = (
+export const pruneOffWindowAlbums = (
   current: Readonly<Record<string, readonly string[]>>,
   messages: readonly AlbumAwareMessage[],
   viewerAlbumIds: readonly string[] = EMPTY_ALBUM_IDS,

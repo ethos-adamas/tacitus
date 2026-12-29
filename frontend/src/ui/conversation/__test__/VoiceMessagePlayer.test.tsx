@@ -9,12 +9,27 @@ import {
 import { Provider } from 'react-redux';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { dispositivoCollegatoAggiunto } from '../../../application/store/dispositiviSlice';
-import { assetSincronizzato } from '../../../application/store/eventi';
+import ApplicationView from '../../ApplicationView';
+import * as voiceMessaging from '../../../application/media/voiceMessaging';
+import * as currentIdentity from '../../../infrastructure/identity/identitaLocaleCorrente';
+import { conversazioneSelezionata } from '../../../application/store/conversazioniSlice';
+import { contattoAssociato } from '../../../application/store/eventi';
+import {
+  identitaLocaleDisponibile,
+  identitaLocaleBloccata,
+} from '../../../application/store/identitaLocaleSlice';
+import { parseTacitusId } from '../../../domain/tacitusId';
+import { parsePersistedState } from '../../../infrastructure/persistence/snapshotCodec';
+import { buildPersistedState } from '../../../application/listeners/persistenzaListeners';
+import {
+  assetSincronizzato,
+  messaggioRicevuto,
+} from '../../../application/store/eventi';
 import { createTestStore } from '../../../application/store/store';
 import type { MessaggioVocale } from '../../../domain/messaggi';
 import { registerAssetSyncRequester } from '../../../infrastructure/media/assetSyncBridge';
 import { pauseAllVoicePlayers } from '../../../infrastructure/media/voicePlaybackCoordinator';
-import { VoiceMessagePlayer } from '../VoiceMessagePlayer';
+import { VoiceMessagePlayer, VoicePlaybackHost } from '../VoiceMessagePlayer';
 
 class TestPointerEvent extends MouseEvent {
   readonly pointerId: number;
@@ -159,6 +174,218 @@ describe('VoiceMessagePlayer', () => {
     cleanup();
     vi.unstubAllGlobals();
     vi.restoreAllMocks();
+  });
+
+  it('rilascia il lettore globale quando si blocca l’app e non avvia il vocale della nuova conversazione', async () => {
+    // Given
+    const store = createTestStore();
+    const identita = {
+      tacitusId: parseTacitusId('1A1CW-5N064-ZNH5D-P26S0-P83XHB'),
+      nickname: 'Ada',
+    };
+    const first = parseTacitusId('2G2DX-6P175-0PJ6E-Q37T0-Q94YJC');
+    const second = parseTacitusId('3G3DX-6P175-0PJ6E-Q37T0-Q94YJC');
+    const play = vi
+      .spyOn(HTMLMediaElement.prototype, 'play')
+      .mockResolvedValue();
+    vi.spyOn(HTMLMediaElement.prototype, 'load').mockImplementation(
+      () => undefined,
+    );
+    vi.spyOn(currentIdentity, 'leggiIdentitaLocale').mockReturnValue(
+      identita as ReturnType<typeof currentIdentity.leggiIdentitaLocale>,
+    );
+    const loader = vi
+      .spyOn(voiceMessaging, 'loadAndDecryptVoiceMessage')
+      .mockResolvedValue(new Uint8Array([5, 6, 7]));
+    store.dispatch(
+      identitaLocaleDisponibile({ ...identita, appLockAttivo: true }),
+    );
+    for (const id of [first, second]) {
+      store.dispatch(
+        contattoAssociato({
+          tacitusId: id,
+          nickname: id === first ? 'Bob' : 'Eva',
+          online: false,
+        }),
+      );
+      store.dispatch(
+        messaggioRicevuto({
+          tacitusId: id,
+          messaggio: {
+            id: 'voce-' + id,
+            creatoIl: 1000,
+            direzione: 'ricevuto',
+            testo: '',
+            vocale: createSampleVocale('blob-' + id),
+          },
+        }),
+      );
+    }
+    store.dispatch(conversazioneSelezionata(first));
+    const { container } = render(
+      <Provider store={store}>
+        <ApplicationView />
+      </Provider>,
+    );
+
+    // When
+    await act(async () => {
+      fireEvent.click(
+        screen.getByRole('button', { name: 'Riproduci messaggio vocale' }),
+      );
+    });
+    act(() => {
+      store.dispatch(conversazioneSelezionata(second));
+    });
+
+    // Then
+    const audio = container.querySelector('audio[src]')!;
+    const src = audio.getAttribute('src');
+    expect(play).toHaveBeenCalledOnce();
+    expect(loader).toHaveBeenCalledOnce();
+    expect(
+      screen.getByRole('region', { name: 'Lettore vocale' }),
+    ).toBeDefined();
+    expect(screen.getByLabelText('Vocale non ascoltato')).toBeDefined();
+    expect(
+      store.getState().conversazioni.perContatto[first].messaggi[0]
+        .vocaleAscoltato,
+    ).toBe(true);
+    expect(
+      store.getState().conversazioni.perContatto[second].messaggi[0]
+        .vocaleAscoltato,
+    ).toBeUndefined();
+
+    // When
+    act(() => {
+      store.dispatch(identitaLocaleBloccata({ identita, autoLockMinutes: 0 }));
+    });
+
+    // Then
+    expect(URL.revokeObjectURL).toHaveBeenCalledWith(src);
+    expect(audio.hasAttribute('src')).toBe(false);
+    expect(screen.queryByRole('region', { name: 'Lettore vocale' })).toBeNull();
+  });
+
+  it('mantiene lo stesso audio passando a un’altra chat e libera il blob alla chiusura del lettore', async () => {
+    // Given
+    const play = vi
+      .spyOn(HTMLMediaElement.prototype, 'play')
+      .mockResolvedValue();
+    vi.spyOn(HTMLMediaElement.prototype, 'load').mockImplementation(
+      () => undefined,
+    );
+    const loadAudioBytes = vi.fn().mockResolvedValue(new Uint8Array([5, 6, 7]));
+    const chat = (id: string) => (
+      <VoicePlaybackHost>
+        <VoiceMessagePlayer
+          key={id}
+          scopeId={id}
+          messageId={id}
+          direction="ricevuto"
+          vocale={createSampleVocale(id)}
+          loadAudioBytes={loadAudioBytes}
+        />
+      </VoicePlaybackHost>
+    );
+    const { container, rerender } = render(chat('uno'));
+    expect(play).not.toHaveBeenCalled();
+    await act(async () => {
+      fireEvent.click(
+        screen.getByRole('button', { name: 'Riproduci messaggio vocale' }),
+      );
+    });
+    const first = container.querySelector('audio[src]')!;
+    const source = first.getAttribute('src');
+    expect(screen.queryByRole('region', { name: 'Lettore vocale' })).toBeNull();
+
+    // When
+    rerender(chat('due'));
+
+    // Then
+    expect(
+      screen.getByRole('region', { name: 'Lettore vocale' }),
+    ).toBeDefined();
+    expect(container.querySelector('audio[src]')).toBe(first);
+    expect(play).toHaveBeenCalledTimes(1);
+    expect(loadAudioBytes).toHaveBeenCalledTimes(1);
+    expect(URL.revokeObjectURL).not.toHaveBeenCalled();
+
+    // When
+    fireEvent.click(
+      screen.getByRole('button', { name: 'Chiudi lettore vocale' }),
+    );
+
+    // Then
+    expect(URL.revokeObjectURL).toHaveBeenCalledWith(source);
+    expect(container.querySelector('audio[src]')).toBeNull();
+    expect(play).toHaveBeenCalledTimes(1);
+  });
+
+  it('segna un vocale ricevuto come ascoltato soltanto quando parte e mantiene il dato nello snapshot', async () => {
+    // Given
+    const store = createTestStore();
+    const scopeId = parseTacitusId('2G2DX-6P175-0PJ6E-Q37T0-Q94YJC');
+    const vocale = createSampleVocale();
+    const message = {
+      id: 'voice-1',
+      creatoIl: 1000,
+      testo: '',
+      direzione: 'ricevuto' as const,
+      vocale,
+    };
+    store.dispatch(
+      messaggioRicevuto({ tacitusId: scopeId, messaggio: message }),
+    );
+    const loadAudioBytes = vi
+      .fn()
+      .mockRejectedValueOnce(new Error('Offline'))
+      .mockResolvedValue(new Uint8Array([5, 6, 7]));
+    const { container } = render(
+      <Provider store={store}>
+        <VoiceMessagePlayer
+          scopeId={scopeId}
+          messageId={message.id}
+          vocale={vocale}
+          direction="ricevuto"
+          unheard
+          loadAudioBytes={loadAudioBytes}
+        />
+      </Provider>,
+    );
+    stubAudioPlayback(container.querySelector('audio')!);
+
+    // When
+    await act(async () => {
+      fireEvent.click(
+        screen.getByRole('button', { name: 'Riproduci messaggio vocale' }),
+      );
+    });
+
+    // Then
+    expect(screen.getByLabelText('Vocale non ascoltato')).toBeDefined();
+    expect(
+      store.getState().conversazioni.perContatto[scopeId].messaggi[0]
+        .vocaleAscoltato,
+    ).toBeUndefined();
+
+    // When
+    await act(async () => {
+      fireEvent.click(
+        screen.getByRole('button', {
+          name: 'Riprova a riprodurre il messaggio vocale',
+        }),
+      );
+    });
+
+    // Then
+    expect(screen.queryByLabelText('Vocale non ascoltato')).toBeNull();
+    const recovered = parsePersistedState(
+      buildPersistedState(store.getState()),
+    );
+    expect(
+      recovered.conversazioni.perContatto[scopeId].messaggi[0].vocaleAscoltato,
+    ).toBe(true);
   });
 
   it('carica in modo lazy i byte audio al primo Play, crea ObjectURL e lo revoca allo smontaggio', async () => {

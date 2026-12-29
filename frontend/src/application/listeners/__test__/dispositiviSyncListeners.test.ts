@@ -48,6 +48,7 @@ import {
 } from '../../../infrastructure/identity/identityProvider';
 import {
   announceLocalSyncedAsset,
+  checkSyncedAsset,
   registerAssetSyncRequester,
   requestMissingSyncedAsset,
 } from '../../../infrastructure/media/assetSyncBridge';
@@ -3105,6 +3106,81 @@ describe('dispositiviSyncListeners — eventual consistency P2P simmetrico', () 
         toDeviceId: BETA_DEVICE_ID,
       }),
     );
+  });
+
+  it('verifica la disponibilità con un dispositivo collegato senza trasferire l’allegato', async () => {
+    // Given
+    const store = createTestStore();
+    const key = await setupOnlineTwoSymmetricDevices(store);
+    const id = crypto.randomUUID();
+    sentSyncFrames = [];
+    const fetch = vi.fn();
+    vi.stubGlobal('fetch', fetch);
+
+    // When
+    const result = checkSyncedAsset('file', bobId, id);
+    await flushMicrotasks(12);
+    const query = (await decryptSyncPayload(key, sentSyncFrames[0].body)) as {
+      requestId: string;
+    };
+    const body = await encryptSyncPayload(key, {
+      kind: 'sync.asset_status',
+      requestId: query.requestId,
+      available: true,
+    });
+    store.dispatch(
+      syncDispositivoRicevuto({
+        fromDeviceId: BETA_DEVICE_ID,
+        syncKind: 'delta',
+        body,
+      }),
+    );
+
+    // Then
+    expect(query).toMatchObject({
+      kind: 'sync.asset_check',
+      assetId: id,
+      scopeId: bobId,
+      assetKind: 'file',
+    });
+    await expect(result).resolves.toEqual([
+      { deviceId: BETA_DEVICE_ID, available: true },
+    ]);
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
+  it('risponde alla verifica con unicamente la disponibilità cifrata e il codice della richiesta', async () => {
+    // Given
+    const store = createTestStore();
+    const key = await setupOnlineTwoSymmetricDevices(store);
+    const requestId = crypto.randomUUID();
+    sentSyncFrames = [];
+    loadAlbumMock.mockRejectedValue(new Error('assente'));
+    const body = await encryptSyncPayload(key, {
+      kind: 'sync.asset_check',
+      requestId,
+      assetKind: 'album',
+      scopeId: bobId,
+      assetId: crypto.randomUUID(),
+    });
+
+    // When
+    store.dispatch(
+      syncDispositivoRicevuto({
+        fromDeviceId: BETA_DEVICE_ID,
+        syncKind: 'delta',
+        body,
+      }),
+    );
+    await flushMicrotasks(12);
+
+    // Then
+    expect(sentSyncFrames).toHaveLength(1);
+    expect(await decryptSyncPayload(key, sentSyncFrames[0].body)).toEqual({
+      kind: 'sync.asset_status',
+      requestId,
+      available: false,
+    });
   });
 
   it('sincronizza media ibridi: sync.asset_blob su /ws/media/sync (<= 5 MiB) e fallback chunked P2P (sync.asset_request -> meta/chunk/ack) con assetSincronizzato', async () => {

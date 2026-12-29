@@ -10,11 +10,63 @@ use crate::{
     },
 };
 
-use super::{SqliteStore, esegui_archivio};
+use super::{ErroreStorage, SqliteStore, esegui_archivio};
 
 pub const GROUP_INVITE_TTL_SECS: i64 = 604_800;
 
+fn annulla_inviti_emittente(
+    tx: &rusqlite::Transaction<'_>,
+    group_id: &GroupId,
+    emittente: &TacitusId,
+) -> Result<Vec<TacitusId>, ErroreStorage> {
+    let mut stmt = tx.prepare_cached(
+        "DELETE FROM offline_queue
+         WHERE group_id = ?1 AND sender_id = ?2 AND kind = 'control'
+           AND CASE WHEN json_valid(payload_json) THEN json_extract(payload_json, '$.type') END = 'group.invite.received'
+         RETURNING recipient_id",
+    )?;
+    let mut non_consegnati = Vec::new();
+    let mut rows = stmt.query(params![group_id.as_str(), emittente.as_str()])?;
+    while let Some(row) = rows.next()? {
+        let id: String = row.get(0)?;
+        non_consegnati.push(id.parse().map_err(|_| ErroreStorage::InvalidData)?);
+    }
+    tx.execute(
+        "DELETE FROM group_invites WHERE group_id = ?1 AND creator_id = ?2",
+        params![group_id.as_str(), emittente.as_str()],
+    )?;
+    Ok(non_consegnati)
+}
+
 impl ArchivioGruppi for SqliteStore {
+    fn salva_cambio_ruolo(
+        &self,
+        group_id: &GroupId,
+        cambio: &crate::domain::gruppi::CambioRuolo,
+    ) -> Result<Vec<TacitusId>, ErroreArchivio> {
+        esegui_archivio("salva_cambio_ruolo", || {
+            let mut conn = self.lock_writer()?;
+            let tx = conn.transaction()?;
+            let m = &cambio.modifica;
+            tx.execute(
+                "INSERT INTO group_role_changes (
+                    group_id, revision, owner_id, owner_identity_nickname, owner_public_key,
+                    target_id, target_identity_nickname, target_public_key, action, member_epoch, signature
+                 ) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11)",
+                params![group_id.as_str(),i64::try_from(m.revisione)?,cambio.proprietario.as_str(),cambio.nickname_proprietario,
+                    cambio.chiave_proprietario,m.destinatario.as_str(),cambio.nickname_destinatario,
+                    cambio.chiave_destinatario,m.azione.as_str(),i64::try_from(m.epoca_membro)?,m.firma],
+            )?;
+            let non_consegnati = match cambio.emittente_decaduto() {
+                Some(id) => annulla_inviti_emittente(&tx, group_id, id)?,
+                None => vec![],
+            };
+            tx.commit()?;
+            self.update_queue_depth(&conn, 0, non_consegnati.len());
+            Ok(non_consegnati)
+        })
+    }
+
     fn salva_gruppo_completo(
         &self,
         group_id: &GroupId,
@@ -86,14 +138,18 @@ impl ArchivioGruppi for SqliteStore {
         &self,
         group_id: &GroupId,
         tacitus_id: &TacitusId,
-    ) -> Result<(), ErroreArchivio> {
+    ) -> Result<Vec<TacitusId>, ErroreArchivio> {
         esegui_archivio("rimuovi_membro_gruppo", || {
-            let conn = self.lock_writer()?;
-            let mut stmt = conn.prepare_cached(
+            let mut conn = self.lock_writer()?;
+            let tx = conn.transaction()?;
+            tx.execute(
                 "DELETE FROM group_members WHERE group_id = ?1 AND tacitus_id = ?2",
+                params![group_id.as_str(), tacitus_id.as_str()],
             )?;
-            stmt.execute(params![group_id.as_str(), tacitus_id.as_str()])?;
-            Ok(())
+            let non_consegnati = annulla_inviti_emittente(&tx, group_id, tacitus_id)?;
+            tx.commit()?;
+            self.update_queue_depth(&conn, 0, non_consegnati.len());
+            Ok(non_consegnati)
         })
     }
 
@@ -115,6 +171,7 @@ impl ArchivioGruppi for SqliteStore {
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)
                  ON CONFLICT(group_id, target_id) DO UPDATE SET
                      group_name = excluded.group_name,
+                     creator_id = excluded.creator_id,
                      creator_nickname = excluded.creator_nickname,
                      creator_identity_nickname = excluded.creator_identity_nickname,
                      creator_public_key = excluded.creator_public_key,
@@ -165,10 +222,11 @@ impl ArchivioGruppi for SqliteStore {
             let epoca = i64::try_from(revoca.epoca())?;
             let conn = self.lock_writer()?;
             let mut stmt = conn.prepare_cached(
-                "INSERT INTO group_revocations (group_id, target_id, epoch, revocation_signature, updated_at)
-                 VALUES (?1, ?2, ?3, ?4, ?5)
+                "INSERT INTO group_revocations (group_id, target_id, epoch, revocation_signature, updated_at, issuer_id)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)
                  ON CONFLICT(group_id, target_id) DO UPDATE SET
                      epoch = excluded.epoch,
+                     issuer_id = excluded.issuer_id,
                      revocation_signature = excluded.revocation_signature,
                      updated_at = excluded.updated_at
                  WHERE excluded.epoch > group_revocations.epoch",
@@ -178,7 +236,8 @@ impl ArchivioGruppi for SqliteStore {
                 revoca.destinatario().as_str(),
                 epoca,
                 revoca.firma(),
-                ora
+                ora,
+                revoca.firmatario().map(TacitusId::as_str)
             ])?;
             Ok(())
         })

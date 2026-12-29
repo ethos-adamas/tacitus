@@ -84,6 +84,11 @@ pub enum EventoSessione {
         tipo: TipoPayload,
         corpo: CorpoCifrato,
     },
+    RuoliGruppoAggiornati {
+        richiesta: Option<RichiestaId>,
+        group_id: GroupId,
+        cambi: Vec<crate::domain::gruppi::CambioRuolo>,
+    },
     StatoGruppo {
         richiesta: RichiestaId,
         group_id: GroupId,
@@ -91,6 +96,7 @@ pub enum EventoSessione {
         creatore_id: TacitusId,
         membri: Vec<MembroStatoGruppo>,
         revoche: Vec<RevocaGruppo>,
+        revisione_ruoli: usize,
         totale_revoche: Option<usize>,
     },
     RevocheGruppoSincronizzate {
@@ -131,6 +137,7 @@ pub enum EventoSessione {
         group_id: GroupId,
         nome: NomeGruppo,
         creatore_id: TacitusId,
+        fondatore_id: Option<TacitusId>,
         creatore_nickname: String,
         creatore_identity_nickname: Option<String>,
         creatore_chiave_pubblica: Vec<u8>,

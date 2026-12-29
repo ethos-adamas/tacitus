@@ -19,9 +19,14 @@ export const useMessageJump = (
   const [highlightState, setHighlightState] = useState<
     { scopeKey?: string; messageId: string } | undefined
   >(undefined);
+  const [origin, setOrigin] = useState<{
+    scopeKey?: string;
+    messageId: string;
+    offset: number;
+  }>();
   const timerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const pendingScrollRef = useRef<
-    { scopeKey?: string; messageId: string } | undefined
+    { scopeKey?: string; messageId: string; offset?: number } | undefined
   >(undefined);
 
   const clearHighlightTimer = useCallback(() => {
@@ -56,15 +61,44 @@ export const useMessageJump = (
     const target = findMessageNode(messagesRef.current, pending.messageId);
     if (!target) return;
     pendingScrollRef.current = undefined;
-    target.scrollIntoView?.({ behavior: 'smooth', block: 'center' });
+    if (pending.offset !== undefined && messagesRef.current) {
+      const container = messagesRef.current;
+      container.scrollTop +=
+        target.getBoundingClientRect().top -
+        container.getBoundingClientRect().top -
+        pending.offset;
+    } else target.scrollIntoView?.({ behavior: 'smooth', block: 'center' });
   }, [highlightState, messagesRef, scopeKey]);
 
   const jumpToMessage = useCallback(
     (messageId: string): boolean => {
+      const container = messagesRef.current;
+      const bounds = container?.getBoundingClientRect();
+      let previous: typeof origin;
+      if (container && bounds) {
+        for (const node of container.querySelectorAll<HTMLElement>(
+          '[data-message-id]',
+        )) {
+          const rect = node.getBoundingClientRect();
+          if (
+            rect.bottom > bounds.top &&
+            rect.top < bounds.bottom &&
+            node.dataset.messageId
+          ) {
+            previous = {
+              scopeKey,
+              messageId: node.dataset.messageId,
+              offset: rect.top - bounds.top,
+            };
+            break;
+          }
+        }
+      }
       if (revealMessage) {
         const status = revealMessage(messageId);
         if (status === 'missing') return false;
         if (status === 'pending') {
+          if (previous) setOrigin(previous);
           pendingScrollRef.current = { scopeKey, messageId };
           startHighlight(messageId);
           return true;
@@ -72,6 +106,7 @@ export const useMessageJump = (
       }
       const target = findMessageNode(messagesRef.current, messageId);
       if (!target) return false;
+      if (previous) setOrigin(previous);
       pendingScrollRef.current = undefined;
       target.scrollIntoView?.({ behavior: 'smooth', block: 'center' });
       startHighlight(messageId);
@@ -79,6 +114,14 @@ export const useMessageJump = (
     },
     [messagesRef, revealMessage, scopeKey, startHighlight],
   );
+
+  const goBack = useCallback(() => {
+    if (!origin || origin.scopeKey !== scopeKey) return;
+    setOrigin(undefined);
+    if (revealMessage?.(origin.messageId) === 'missing') return;
+    pendingScrollRef.current = origin;
+    startHighlight(origin.messageId);
+  }, [origin, scopeKey, revealMessage, startHighlight]);
 
   const highlightedMessageId =
     highlightState !== undefined && highlightState.scopeKey === scopeKey
@@ -98,6 +141,8 @@ export const useMessageJump = (
   );
 
   return {
+    returnToPosition:
+      origin && origin.scopeKey === scopeKey ? goBack : undefined,
     highlightedMessageId,
     jumpToMessage,
     jumpToNextUnreadReaction,

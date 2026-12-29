@@ -35,6 +35,7 @@ import {
   richiestaContattoRicevuta,
   richiestaContattoRimossa,
   statoCrittograficoAggiornato,
+  ruoliGruppoRicevuti,
   statoGruppoRicevuto,
   syncDispositivoRicevuto,
 } from '../store/eventi';
@@ -335,9 +336,18 @@ export const useRelayConnection = (): void => {
           case 'messaggio-ricevuto':
             dispatch(messaggioCifratoRicevuto(frame));
             break;
+          case 'ruoli-gruppo-aggiornati':
+            dispatch(
+              ruoliGruppoRicevuti({
+                groupId: frame.groupId,
+                cambi: frame.cambi,
+              }),
+            );
+            break;
           case 'gruppo-stato':
             dispatch(
               statoGruppoRicevuto({
+                revisioneRuoli: frame.revisioneRuoli,
                 groupId: frame.groupId,
                 nome: frame.nome,
                 creatoreId: frame.creatoreId,
@@ -410,6 +420,7 @@ export const useRelayConnection = (): void => {
           case 'membro-gruppo-rimosso':
             dispatch(
               membroGruppoRimossoDaVerificare({
+                firmatarioId: frame.firmatarioId,
                 groupId: frame.groupId,
                 targetId: frame.targetId,
                 epoca: frame.epoca,
@@ -428,6 +439,9 @@ export const useRelayConnection = (): void => {
           case 'invito-gruppo-ricevuto':
             dispatch(
               invitoGruppoDaVerificare({
+                ...(frame.fondatoreId
+                  ? { fondatoreId: frame.fondatoreId }
+                  : {}),
                 groupId: frame.groupId,
                 nome: frame.nome,
                 creatoreId: frame.creatoreId,

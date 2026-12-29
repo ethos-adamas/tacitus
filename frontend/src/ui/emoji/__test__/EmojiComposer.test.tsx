@@ -664,3 +664,18 @@ it('aggiunge la classe composer-recording-locked quando la registrazione vocale 
   );
   expect(composerEl.classList.contains('composer-recording-locked')).toBe(true);
 });
+
+it('applica il formato solo al testo selezionato dalla tastiera e dal menu', () => {
+  // Given
+  const onChange = vi.fn();
+  renderComposer({ onChange, value: 'ciao sole' });
+  const field = screen.getByLabelText('Messaggio') as HTMLTextAreaElement;
+  field.focus();
+  field.setSelectionRange(5, 9);
+  // When
+  fireEvent.click(field);
+  fireEvent.click(screen.getByRole('button', { name: 'Barrato' }));
+  fireEvent.keyDown(field, { key: 'b', ctrlKey: true });
+  // Then
+  expect(onChange.mock.calls).toEqual([['ciao ~~sole~~'], ['ciao **sole**']]);
+});

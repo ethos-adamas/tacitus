@@ -74,3 +74,21 @@ describe('HighlightedText linkification & search highlights', () => {
     expect(mentions[2].classList.contains('mention-token-self')).toBe(true);
   });
 });
+
+it('formatta il testo con evidenziazione senza trasformare il codice in link o HTML', () => {
+  // Given
+  const text =
+    '**forte** _corsivo_ ~~tolto~~ `https://example.com` <img src=a>';
+  // When
+  const { container } = render(
+    <HighlightedText formatted text={text} ranges={[{ start: 2, end: 7 }]} />,
+  );
+  // Then
+  expect(container.querySelector('strong mark')?.textContent).toBe('forte');
+  expect(container.querySelector('em')?.textContent).toBe('corsivo');
+  expect(container.querySelector('s')?.textContent).toBe('tolto');
+  expect(container.querySelector('code')?.textContent).toBe(
+    'https://example.com',
+  );
+  expect(container.querySelector('img, a')).toBeNull();
+});

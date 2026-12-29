@@ -262,3 +262,29 @@ it('offre il pulsante Incolla nella riga etichetta sopra un campo Tacitus ID a t
     });
   }
 });
+
+it('scansiona un QR di contatto, spegne la fotocamera e aspetta la conferma', async () => {
+  // Given
+  const stop = vi.fn();
+  const camera = await import('../../../infrastructure/devices/qrScanner');
+  vi.spyOn(camera, 'startQrScanner').mockImplementation((_video, receive) => {
+    receive(
+      'https://tacitus.ethos-adamas.it/#add=2G2DX-6P175-0PJ6E-Q37T0-Q94YJC',
+    );
+    return stop;
+  });
+  renderDialog({ initialOpen: true });
+  // When
+  fireEvent.click(screen.getByRole('button', { name: 'Scansiona codice QR' }));
+  // Then
+  expect(
+    (screen.getByRole('textbox', { name: 'Tacitus ID' }) as HTMLInputElement)
+      .value,
+  ).toBe('2G2DX-6P175-0PJ6E-Q37T0-Q94YJC');
+  expect(stop).toHaveBeenCalledOnce();
+  expect(creaIntento).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByRole('button', { name: 'Aggiungi' }));
+  await waitFor(() =>
+    expect(creaIntento).toHaveBeenCalledWith('2G2DX-6P175-0PJ6E-Q37T0-Q94YJC'),
+  );
+});

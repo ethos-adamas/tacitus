@@ -1,5 +1,12 @@
 import type { TacitusId } from '../../domain/tacitusId';
 import {
+  type AttachmentInbox,
+  annullaAllegato,
+  inviaAllegato,
+  rispondiAllegato,
+  usaAllegatiAsincroni,
+} from '../transfers/allegati';
+import {
   CHUNK_BYTES,
   MAX_IMAGES,
   parseAlbumFrame,
@@ -242,26 +249,34 @@ const directAlbumController = createDirectOfferTransferController<
 });
 
 export const rispondiAlbum = (peer: TacitusId, accepted: boolean): void => {
-  directAlbumController.respond(peer, accepted);
+  if (!rispondiAllegato(peer, false, accepted))
+    directAlbumController.respond(peer, accepted);
 };
 
 export const rifiutaFoto = (peer: TacitusId): void => {
-  directAlbumController.rejectAndBlock(peer);
+  if (!rispondiAllegato(peer, false, false))
+    directAlbumController.rejectAndBlock(peer);
 };
 
 export const inviaAlbum = (
   peer: TacitusId,
   images: Uint8Array[],
-): Promise<boolean> => directAlbumController.send(peer, images);
+  caption?: string,
+): Promise<boolean> =>
+  usaAllegatiAsincroni(peer, caption)
+    ? inviaAllegato({ scope: 'contatto', scopeId: peer }, images, caption)
+    : directAlbumController.send(peer, images);
 
 export const riceviAlbum = async (
   peer: TacitusId,
   content: string,
+  inbox?: AttachmentInbox,
 ): Promise<void> => {
-  await directAlbumController.receive(peer, content);
+  await directAlbumController.receive(peer, content, inbox);
 };
 
 export const annullaAlbum = (peer?: TacitusId): void => {
+  if (peer && annullaAllegato(peer)) return;
   directAlbumController.cancel(peer);
 };
 

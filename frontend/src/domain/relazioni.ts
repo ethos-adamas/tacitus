@@ -7,6 +7,7 @@ export const MAX_LOCAL_NICKNAME_LENGTH = 32;
 export const MAX_GROUP_CONTEXT_NICKNAME_LENGTH = 64;
 export const RECONNECT_RECEIPT_FEATURE = 'reconnect_receipt';
 export const OFFLINE_DELIVERY_FEATURE = 'offline_delivery';
+export const ASYNC_ATTACHMENTS_FEATURE = 'async_attachments';
 
 export type IntentoDiContatto = {
   tacitusId: TacitusId;

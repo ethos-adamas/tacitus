@@ -3,9 +3,14 @@ import { registerAnteprimeAlbum } from '../album/anteprimeAlbum';
 import { registerAlbumListeners } from '../album/trasferimentiAlbum';
 import { registerAlbumGruppoListeners } from '../album/trasferimentiAlbumGruppo';
 import { registerFileListeners } from '../files/trasferimentiFile';
+import {
+  createAttachmentTransfers,
+  registerAllegati,
+} from '../transfers/allegati';
 import { registerChatArchiviateListeners } from '../listeners/chatArchiviateListeners';
 import { registerDispositiviSyncListeners } from '../listeners/dispositiviSyncListeners';
 import { registerGruppiListeners } from '../listeners/gruppiListeners';
+import { registerVoiceQueue } from '../media/voiceOutbox';
 import { registerMessaggiListeners } from '../listeners/messaggiListeners';
 import { registerNotificheListeners } from '../listeners/notificheListeners';
 import { registerPersistenzaListeners } from '../listeners/persistenzaListeners';
@@ -38,30 +43,35 @@ const mergePreloadedState = (
 
 const registerCoreListeners = (
   startListening: StartListening,
-  ports?: ApplicationPorts,
-): void => {
-  registerSessioniSicureListeners(startListening, ports?.secureSessions, ports);
+  activeStore: AppStore,
+  adapters: ApplicationPorts,
+) => {
+  const transfers = createAttachmentTransfers(activeStore, adapters);
+  const ports: ApplicationPorts = { ...adapters, attachmentInbox: transfers };
+  registerSessioniSicureListeners(startListening, ports.secureSessions, ports);
   registerMessaggiListeners(
     startListening,
-    ports?.secureSessions,
-    ports?.getRelay,
+    ports.secureSessions,
+    ports.getRelay,
     ports,
   );
   registerGruppiListeners(
     startListening,
-    ports?.groupSessions,
-    ports?.getRelay,
+    ports.groupSessions,
+    ports.getRelay,
     ports,
   );
   registerChatArchiviateListeners(startListening);
+  registerVoiceQueue(startListening, ports);
   registerNotificheListeners(startListening);
   registerDispositiviSyncListeners(startListening, ports);
-  registerPersistenzaListeners(
+  const awaitHistorySave = registerPersistenzaListeners(
     startListening,
-    ports?.secureSessions,
-    ports?.groupSessions,
+    ports.secureSessions,
+    ports.groupSessions,
     ports,
   );
+  return { transfers, awaitHistorySave };
 };
 
 export const createAppStore = (
@@ -72,17 +82,23 @@ export const createAppStore = (
     RootState,
     AppListenerDispatch
   >();
-  registerCoreListeners(
-    isolatedListenerMiddleware.startListening,
-    resolveApplicationPorts(ports),
-  );
   const merged = mergePreloadedState(preloadedState);
-  return configureStore({
+  const isolatedStore = configureStore({
     reducer: rootReducer,
     ...(merged ? { preloadedState: merged } : {}),
     middleware: getDefaultMiddleware =>
       getDefaultMiddleware().prepend(isolatedListenerMiddleware.middleware),
   });
+  const { transfers, awaitHistorySave } = registerCoreListeners(
+    isolatedListenerMiddleware.startListening,
+    isolatedStore,
+    resolveApplicationPorts(ports),
+  );
+  transfers.registerListeners(
+    isolatedListenerMiddleware.startListening,
+    awaitHistorySave,
+  );
+  return isolatedStore;
 };
 
 export const createTestStore = (
@@ -99,17 +115,27 @@ export const createTestStore = (
   });
 };
 
-registerCoreListeners(listenerMiddleware.startListening);
-
 export const store = configureStore({
   reducer: rootReducer,
   middleware: getDefaultMiddleware =>
     getDefaultMiddleware().prepend(listenerMiddleware.middleware),
 });
 
+const { transfers, awaitHistorySave } = registerCoreListeners(
+  listenerMiddleware.startListening,
+  store,
+  resolveApplicationPorts(),
+);
+
 registerAlbumListeners(listenerMiddleware.startListening, store);
 registerAlbumGruppoListeners(listenerMiddleware.startListening, store);
 registerAnteprimeAlbum(listenerMiddleware.startListening, store);
 registerFileListeners(listenerMiddleware.startListening, store);
+registerAllegati(
+  listenerMiddleware.startListening,
+  store,
+  awaitHistorySave,
+  transfers,
+);
 
 export type { AppDispatch, AppStore, RootState };

@@ -9,7 +9,7 @@ pub use client::{FrameClient, TIPI_FRAME_CLIENT_WIRE, parse_frame_client};
 pub use codec::VERSIONE_PROTOCOLLO;
 pub use codici_errore::{CodiceErrore, ErroreFrame};
 pub use server::{
-    DispositivoWire, FrameServer, IceServerConfigWire, MembroGruppoWire,
+    CambioRuoloWire, DispositivoWire, FrameServer, IceServerConfigWire, MembroGruppoWire,
     PartecipanteChiamataGruppoWire, PasskeyIdentitaWire, RevocaDispositivoWire, RevocaGruppoWire,
     TIPI_FRAME_SERVER_WIRE, codice_errore,
 };

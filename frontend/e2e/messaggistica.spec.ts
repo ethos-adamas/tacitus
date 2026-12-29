@@ -2089,8 +2089,10 @@ test('Album: un mittente non può anticipare il consenso e gli errori di spazio 
   await bob.page.evaluate(() => {
     const original = IDBObjectStore.prototype.add;
     IDBObjectStore.prototype.add = function (value, key) {
-      if (this.name === 'assets')
+      if (this.name === 'assets') {
+        IDBObjectStore.prototype.add = original;
         throw new DOMException('full', 'QuotaExceededError');
+      }
       return original.call(this, value, key!);
     };
   });
@@ -2107,11 +2109,19 @@ test('Album: un mittente non può anticipare il consenso e gli errori di spazio 
   await bob.page.getByRole('button', { name: 'Accetta foto' }).click();
   // Then
   await expect(bob.page.getByRole('alert')).toContainText(
-    'Spazio locale esaurito. Album non salvato.',
+    'Spazio locale esaurito. Libera spazio per riprendere.',
   );
-  await expect(alice.page.getByRole('alert')).toContainText('Album rifiutato');
   await expect(bob.page.locator('.album-gallery img')).toHaveCount(0);
-  await expect(alice.page.locator('.album-gallery img')).toHaveCount(0);
+  // When the recipient has space again, finish the accepted transfer.
+  await bob.page
+    .getByRole('button', { name: /Trasferimento in pausa/ })
+    .click();
+  await bob.page
+    .getByRole('button', { name: 'Riprendi trasferimento' })
+    .click();
+  // Then the sender keeps a full copy and the recipient commits exactly one photo.
+  await expect(bob.page.locator('.album-gallery img')).toHaveCount(1);
+  await expect(alice.page.locator('.album-gallery img')).toHaveCount(1);
   await closePersonas(alice, bob);
 });
 

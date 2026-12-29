@@ -107,7 +107,7 @@ describe('Conversation offline UX', () => {
     vi.clearAllMocks();
   });
 
-  it('abilita il compositore testuale con placeholder offline e disabilita il bottone foto per un Contatto offlineCapable offline', () => {
+  it('abilita il compositore testuale con placeholder offline e il bottone foto per un Contatto offlineCapable offline', () => {
     // Given / When
     const { store } = renderConversation({
       relayOnline: true,
@@ -129,8 +129,8 @@ describe('Conversation offline UX', () => {
     const photoButton = screen.getByRole('menuitem', {
       name: 'Aggiungi foto',
     }) as HTMLButtonElement;
-    expect(photoButton.disabled).toBe(true);
-    expect(photoButton.title).toContain('online');
+    expect(photoButton.disabled).toBe(false);
+    expect(photoButton.title).toBe('Aggiungi foto');
     expect(
       (
         screen.getByRole('menuitem', {
@@ -1260,7 +1260,7 @@ describe('Conversation messaggi vocali e chiamate E2EE 1:1', () => {
     vi.restoreAllMocks();
   });
 
-  it('collega il pulsante microfono vocale abilitato online e disabilitato offline o su relazione inattiva', () => {
+  it('collega il pulsante microfono vocale anche offline per le relazioni attive', () => {
     // Given: relazione attiva e relay online
     const { store } = renderConversation({
       relayOnline: true,
@@ -1276,11 +1276,12 @@ describe('Conversation messaggi vocali e chiamate E2EE 1:1', () => {
     }) as HTMLButtonElement;
     expect(micButton.disabled).toBe(false);
 
-    // When: relay va offline -> pulsante microfono disabilitato
+    // When il relay si disconnette
     act(() => {
       store.dispatch(relayDisconnesso());
     });
-    expect(micButton.disabled).toBe(true);
+    // Then
+    expect(micButton.disabled).toBe(false);
 
     // When: relay torna online ma la relazione viene disattivata -> disabilitato
     act(() => {

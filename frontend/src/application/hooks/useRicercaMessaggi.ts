@@ -111,21 +111,39 @@ const INITIAL_IN_CHAT_SNAPSHOT: InChatSyncSnapshot = {
   version: 0,
 };
 
-const isTailAppend = <T extends { id: string }>(
+const isTailAppend = <T extends { id: string; testo: string }>(
   prev: readonly T[],
   next: readonly T[],
 ): boolean =>
   prev.length > 0 &&
   next.length >= prev.length &&
   next[0]?.id === prev[0]?.id &&
-  next[prev.length - 1]?.id === prev[prev.length - 1]?.id;
+  next[prev.length - 1]?.id === prev[prev.length - 1]?.id &&
+  // An edit and an append can arrive in the same React update. Redux keeps
+  // unchanged messages referentially stable, including across sibling sync.
+  prev.every(
+    (item, index) =>
+      item === next[index] ||
+      (item.id === next[index].id && item.testo === next[index].testo),
+  );
+
+const searchableText = (item: Messaggio): string => {
+  const label =
+    item.file?.name ??
+    (item.album
+      ? 'Foto'
+      : item.vocale
+        ? 'Messaggio vocale'
+        : item.contattoCondiviso?.nickname);
+  return label ? [item.testo, label].filter(Boolean).join(' · ') : item.testo;
+};
 
 const mapDirectMessage = (
   item: Messaggio,
   contactNickname: string,
 ): SearchableMessage => ({
   id: item.id,
-  text: item.testo,
+  text: searchableText(item),
   createdAt: item.creatoIl,
   direction: item.direzione,
   senderName: item.direzione === 'inviato' ? 'Tu' : contactNickname,
@@ -145,7 +163,7 @@ const mapGroupMessage = (
   contatti?: Readonly<Record<TacitusId, Contatto>>,
 ): SearchableMessage => ({
   id: item.id,
-  text: item.testo,
+  text: searchableText(item),
   createdAt: item.creatoIl,
   direction: item.direzione,
   senderName:

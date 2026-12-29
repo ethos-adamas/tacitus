@@ -2,6 +2,7 @@ mod ciclo_vita;
 mod instradamento;
 mod inviti;
 mod membri;
+mod ruoli;
 
 use crate::{
     application::relay::{ErroreRelay, EventoRelay, EventoSessione},
@@ -239,7 +240,7 @@ impl Relay {
 
     pub(self) fn identita_partecipa_al_gruppo(gruppo: &GruppoAttivo, identita: &TacitusId) -> bool {
         gruppo.membri_verificati.contains_key(identita)
-            || (gruppo.creatore_id == *identita
+            || (gruppo.proprietario() == identita
                 && (!gruppo.inviti_pendenti.is_empty() || !gruppo.revoche.is_empty()))
     }
 

@@ -17,9 +17,11 @@ import { feedbackReducer } from './feedbackSlice';
 import { gruppiReducer } from './gruppiSlice';
 import { identitaLocaleReducer } from './identitaLocaleSlice';
 import { messaggiSalvatiReducer } from './messaggiSalvatiSlice';
+import { modificaReducer } from './modificaSlice';
 import { navigazioneReducer } from './navigazioneSlice';
 import { notificheReducer } from './notificheSlice';
 import { outboxReducer } from './outboxSlice';
+import { preferenzeChatReducer } from './preferenzeChatSlice';
 import { presenzeContattiReducer } from './presenzeContattiSlice';
 import { relazioniReducer } from './relazioniSlice';
 import { sessioniSicureReducer } from './sessioniSicureSlice';
@@ -38,9 +40,11 @@ const reducers = {
   gruppi: gruppiReducer,
   identitaLocale: identitaLocaleReducer,
   messaggiSalvati: messaggiSalvatiReducer,
+  modifica: modificaReducer,
   notifiche: notificheReducer,
   navigazione: navigazioneReducer,
   outbox: outboxReducer,
+  preferenzeChat: preferenzeChatReducer,
   presenzeContatti: presenzeContattiReducer,
   relazioni: relazioniReducer,
   sessioniSicure: sessioniSicureReducer,

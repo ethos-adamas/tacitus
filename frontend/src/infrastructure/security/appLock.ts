@@ -1,3 +1,4 @@
+import { derivePasswordKey } from './passwordKey';
 import { fromBase64Url } from '../encoding/base64Url';
 
 export const AUTO_LOCK_OPTIONS = [0, 1, 5, 15, 30] as const;
@@ -36,6 +37,8 @@ const ENVELOPE_V2_MAGIC = 0x54;
 const ENVELOPE_V2_VERSION = 0x02;
 const ENVELOPE_V2_HEADER_LEN = 2 + 12;
 const ENVELOPE_V2_MIN_LEN = ENVELOPE_V2_HEADER_LEN + 16;
+// Header, authentication tag and the byte that stores the inner nonce length.
+export const LOCK_WRAPPER_BYTES = ENVELOPE_V2_MIN_LEN + 1;
 const MIN_PASSCODE_LENGTH = 4;
 const MAX_PASSCODE_LENGTH = 64;
 
@@ -89,32 +92,6 @@ const isValidPbkdf2Iterations = (value: unknown): value is number =>
   value >= LEGACY_PBKDF2_ITERATIONS &&
   value <= MAX_PBKDF2_ITERATIONS;
 
-const deriveWrappingKey = async (
-  passcode: string,
-  salt: Uint8Array,
-  iterations: number,
-): Promise<CryptoKey> => {
-  const baseKey = await crypto.subtle.importKey(
-    'raw',
-    new TextEncoder().encode(passcode),
-    'PBKDF2',
-    false,
-    ['deriveKey'],
-  );
-  return crypto.subtle.deriveKey(
-    {
-      name: 'PBKDF2',
-      salt: toBuffer(salt),
-      iterations,
-      hash: 'SHA-256',
-    },
-    baseKey,
-    { name: 'AES-GCM', length: 256 },
-    false,
-    ['encrypt', 'decrypt'],
-  );
-};
-
 const wrapRawLockKey = async (
   rawLockKey: Uint8Array,
   passcode: string,
@@ -127,7 +104,7 @@ const wrapRawLockKey = async (
 }> => {
   const salt = crypto.getRandomValues(new Uint8Array(16));
   const iv = crypto.getRandomValues(new Uint8Array(12));
-  const wrappingKey = await deriveWrappingKey(passcode, salt, iterations);
+  const wrappingKey = await derivePasswordKey(passcode, salt, iterations);
   const wrapped = await crypto.subtle.encrypt(
     { name: 'AES-GCM', iv: toBuffer(iv) },
     wrappingKey,
@@ -199,7 +176,7 @@ const unwrapRawLockKey = async (
   if (!isValidPbkdf2Iterations(record.iterations)) {
     throw new Error('Impostazioni del blocco app non valide.');
   }
-  const wrappingKey = await deriveWrappingKey(
+  const wrappingKey = await derivePasswordKey(
     passcode,
     record.salt,
     record.iterations,

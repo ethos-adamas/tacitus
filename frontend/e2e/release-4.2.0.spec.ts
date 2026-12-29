@@ -1845,6 +1845,7 @@ test.describe('Tacitus 4.2.0 — E2E Release Verification (Desktop & Mobile)', (
       ).toBe(false);
 
       // And: Synced voice message player renders & is playable on Device 2!
+      const device2Audio = alice2.page.locator('audio[data-voice-playback]');
       const device2VoicePlayer = alice2.page.locator('.voice-player').first();
       await expect(device2VoicePlayer).toBeVisible({ timeout: 25_000 });
       await device2VoicePlayer
@@ -1857,12 +1858,10 @@ test.describe('Tacitus 4.2.0 — E2E Release Verification (Desktop & Mobile)', (
       await expect
         .poll(
           () =>
-            device2VoicePlayer
-              .locator('audio')
-              .evaluate((audio: HTMLAudioElement) => ({
-                src: audio.getAttribute('src') ?? '',
-                error: audio.error?.code ?? null,
-              })),
+            device2Audio.evaluate((audio: HTMLAudioElement) => ({
+              src: audio.getAttribute('src') ?? '',
+              error: audio.error?.code ?? null,
+            })),
           { timeout: 15_000 },
         )
         .toMatchObject({

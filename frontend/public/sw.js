@@ -1,10 +1,56 @@
-self.addEventListener('install', event => {
-  event.waitUntil(self.skipWaiting());
-});
+const shell = self.appShell;
+const cachePrefix = 'tacitus-shell-';
+const cacheName = shell && cachePrefix + shell.buildId;
 
-self.addEventListener('activate', event => {
-  event.waitUntil(self.clients.claim());
-});
+const installShell = async () => {
+  if (shell) {
+    const cache = await caches.open(cacheName);
+    await cache.addAll(shell.assets);
+  }
+  await self.skipWaiting();
+};
+
+const activateShell = async () => {
+  if (shell) {
+    const names = await caches.keys();
+    await Promise.all(
+      names
+        .filter(name => name.startsWith(cachePrefix) && name !== cacheName)
+        .map(name => caches.delete(name)),
+    );
+  }
+  await self.clients.claim();
+};
+
+self.addEventListener('install', event => event.waitUntil(installShell()));
+self.addEventListener('activate', event => event.waitUntil(activateShell()));
+
+if (shell) {
+  const allowed = new Set(shell.assets);
+  const serveAsset = async (request, path) => {
+    const cache = await caches.open(cacheName);
+    if (path === '/index.html') {
+      try {
+        const fresh = await fetch(request);
+        if (fresh.ok || fresh.status < 500) return fresh;
+      } catch {
+        // A navigation can fail even while the OS still reports connectivity.
+      }
+    }
+    return (await cache.match(path)) ?? fetch(request);
+  };
+  self.addEventListener('fetch', event => {
+    const { request } = event;
+    if (request.method !== 'GET') return;
+    const url = new URL(request.url);
+    if (url.origin !== self.location.origin) return;
+    const path =
+      request.mode === 'navigate' && url.pathname === '/'
+        ? '/index.html'
+        : url.pathname;
+    if (allowed.has(path)) event.respondWith(serveAsset(request, path));
+  });
+}
 
 self.addEventListener('push', event => {
   event.waitUntil(

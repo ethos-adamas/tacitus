@@ -504,7 +504,7 @@ describe('Automated Architectural Fitness Functions (Frontend)', () => {
     // Then: zero violazioni di isolamento adapter e zero riferimenti ai pacchetti banditi
     expect(qrAdapterImportsUqr).toBe(true);
     expect(qrDecoderImports).toEqual([
-      'src/infrastructure/devices/pairingQrScanner.ts (dynamic)',
+      'src/infrastructure/devices/qrScanner.ts (dynamic)',
     ]);
     expect(kitImportsRadix).toBe(true);
     expect(uqrViolations).toEqual([]);

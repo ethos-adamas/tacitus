@@ -281,6 +281,7 @@ impl RelayActor {
             | ComandoRelay::InviaInvitoGruppo { sessione, .. }
             | ComandoRelay::AnnullaInvitoGruppo { sessione, .. }
             | ComandoRelay::RispondiInvitoGruppo { sessione, .. }
+            | ComandoRelay::AggiornaRuoloGruppo { sessione, .. }
             | ComandoRelay::RimuoviMembroGruppo { sessione, .. }
             | ComandoRelay::EliminaGruppo { sessione, .. }
             | ComandoRelay::AbbandonaGruppo { sessione, .. }

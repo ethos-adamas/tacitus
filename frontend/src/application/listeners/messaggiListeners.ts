@@ -1,3 +1,4 @@
+import { isAnyOf } from '@reduxjs/toolkit';
 import {
   HYBRID_SIGNATURE_BYTES,
   reconnectReceiptPayload,
@@ -12,6 +13,11 @@ import {
 } from '../runtime/applicationPorts';
 import { sendEncryptedPeerFrame } from '../transfers/sendEncryptedPeerFrame';
 import {
+  creaRitentiMessaggi,
+  erroreConsegnaTemporaneo,
+} from './ritentiMessaggi';
+import { creaConsegneAggiornamenti } from './consegneAggiornamenti';
+import {
   codaDrenata,
   contattoAssociato,
   contattoBloccato,
@@ -19,6 +25,7 @@ import {
   erroreMessaggioRelayRicevuto,
   invioContattoCondivisoRichiesto,
   invioMessaggioRichiesto,
+  inoltroTestoRichiesto,
   messaggioCifratoRicevuto,
   messaggioConfermatoRelay,
   messaggioFissatoApplicato,
@@ -33,11 +40,14 @@ import {
   reazioneRichiesta,
   relayConnesso,
   relayDisconnesso,
+  statoApplicazioneBloccato,
   ricevutaRiconnessioneSalvata,
   sessioneSicuraStabilita,
   statoCrittograficoAggiornato,
 } from '../store/eventi';
 import {
+  isEditableMessage,
+  modificaPiuRecente,
   isValidPinTargetMessageId,
   isValidReactionEmoji,
   isValidReplyMessageId,
@@ -66,9 +76,11 @@ import {
 } from '../../infrastructure/messaging/contenutiMessaggio';
 import type { RelayCommands } from '../../infrastructure/relay/relayConnection';
 import { erroreMostrato } from '../store/feedbackSlice';
+import { messaggioAggiornato, modificaRichiesta } from '../store/modifiche';
 import type { StartListening } from '../store/listenerMiddleware';
 import {
   outboxAccodata,
+  verificaCapienzaOutbox,
   outboxContattoPulita,
   outboxRimossa,
 } from '../store/outboxSlice';
@@ -309,6 +321,7 @@ export const registerMessaggiListeners = (
     messageId: string;
     testo: string;
     rispostaA?: RiferimentoRisposta;
+    retryable?: boolean;
     totalTargets: number;
     succeededTargets: number;
     failedTargets: number;
@@ -339,6 +352,8 @@ export const registerMessaggiListeners = (
   const pendingReactions = new Map<string, string>();
   const pendingPinFanouts = new Map<string, PendingPinFanout>();
   const pendingPins = new Map<string, string>();
+  const modifiche = creaConsegneAggiornamenti();
+  const ritenti = creaRitentiMessaggi<TacitusId>();
   let drainingOfflineQueue = false;
 
   const rollbackContactPin = (
@@ -372,6 +387,8 @@ export const registerMessaggiListeners = (
   };
 
   const deletePendingForPeer = (tacitusId: TacitusId) => {
+    modifiche.azzera(tacitusId);
+    ritenti.azzera(tacitusId);
     for (const [messageId, fanout] of Array.from(pendingFanouts.entries())) {
       if (fanout.tacitusId === tacitusId) pendingFanouts.delete(messageId);
     }
@@ -518,7 +535,57 @@ export const registerMessaggiListeners = (
     if (!canDeliver1to1Now(state, tacitusId, activeSessions)) return;
     let sentAny = false;
     for (const item of outboxItems) {
-      if (item.kind === 'contatto.messaggio' && item.contattoId === tacitusId) {
+      if (item.kind === 'contatto.modifica' && item.contattoId === tacitusId) {
+        if (modifiche.inCorso(item)) continue;
+        const target = state.conversazioni.perContatto[
+          tacitusId
+        ]?.messaggi.find(m => m.id === item.messageId);
+        if (
+          !target ||
+          !isEditableMessage(target) ||
+          target.modificatoIl !== item.creatoIl
+        ) {
+          dispatch(outboxRimossa(item.id));
+          continue;
+        }
+        try {
+          const content = serializeContenutoMessaggio({
+            type: 'chat.edit',
+            targetMessageId: item.messageId,
+            text: target.testo,
+          });
+          const messageId = generaMessaggioId();
+          const requests = inviaFrameSuDispositivi(
+            state,
+            tacitusId,
+            activeSessions,
+            activeRelay,
+            deviceId =>
+              deviceId === undefined
+                ? activeSessions.cifraContenuto(
+                    tacitusId,
+                    content,
+                    item.creatoIl,
+                    messageId,
+                  )
+                : activeSessions.cifraContenuto(
+                    tacitusId,
+                    content,
+                    item.creatoIl,
+                    messageId,
+                    deviceId,
+                  ),
+          );
+          modifiche.inviata(item, requests);
+          sentAny = true;
+        } catch {
+          break;
+        }
+      } else if (
+        item.kind === 'contatto.messaggio' &&
+        item.contattoId === tacitusId
+      ) {
+        if (pendingFanouts.has(item.id)) continue;
         try {
           encryptAndSend1to1Message(
             getState() as RootState,
@@ -529,7 +596,6 @@ export const registerMessaggiListeners = (
             item.rispostaA,
             item.contattoCondiviso,
           );
-          dispatch(outboxRimossa(item.id));
           sentAny = true;
         } catch {
           break;
@@ -674,6 +740,7 @@ export const registerMessaggiListeners = (
         item.kind === 'contatto.vocale' &&
         item.contattoId === tacitusId
       ) {
+        if (pendingFanouts.has(item.id)) continue;
         try {
           encryptAndSend1to1Message(
             getState() as RootState,
@@ -685,7 +752,6 @@ export const registerMessaggiListeners = (
             undefined,
             item.vocale,
           );
-          dispatch(outboxRimossa(item.id));
           sentAny = true;
         } catch {
           break;
@@ -697,14 +763,19 @@ export const registerMessaggiListeners = (
     }
   };
 
+  const invioTesto = isAnyOf(invioMessaggioRichiesto, inoltroTestoRichiesto);
   startListening({
-    actionCreator: invioMessaggioRichiesto,
-    effect: ({ payload: tacitusId }, { dispatch, getState }) => {
+    matcher: invioTesto,
+    effect: ({ payload }, { dispatch, getState }) => {
       try {
+        const tacitusId =
+          typeof payload === 'string' ? payload : payload.tacitusId;
         const state = getState() as RootState;
         const conversazione = state.conversazioni.perContatto[tacitusId];
         if (!conversazione) return;
-        const testo = conversazione.bozza.trim();
+        const testo = (
+          typeof payload === 'string' ? conversazione.bozza : payload.testo
+        ).trim();
         if (!testo) return;
         if (testo.length > MAX_MESSAGE_LENGTH) {
           throw new Error('Il messaggio supera il limite consentito.');
@@ -717,12 +788,17 @@ export const registerMessaggiListeners = (
         }
         const creatoIl = resolvedPorts.clock();
         const messageId = generaMessaggioId();
-        const rispostaA = conversazione.rispostaInCorso;
+        const rispostaA =
+          typeof payload === 'string'
+            ? conversazione.rispostaInCorso
+            : undefined;
         const canSend = canDeliver1to1Now(state, tacitusId, activeSessions);
 
+        if (!verificaCapienzaOutbox(state.outbox, messageId, dispatch)) return;
         dispatch(
           messaggioInviato({
             tacitusId,
+            ...(typeof payload !== 'string' ? { conservaBozza: true } : {}),
             messaggio: {
               id: messageId,
               direzione: 'inviato',
@@ -733,7 +809,19 @@ export const registerMessaggiListeners = (
           }),
         );
 
-        if (canSend) {
+        if (state.outbox !== undefined) {
+          dispatch(
+            outboxAccodata({
+              id: messageId,
+              kind: 'contatto.messaggio',
+              contattoId: tacitusId,
+              testo,
+              creatoIl,
+              ...(rispostaA ? { rispostaA } : {}),
+            }),
+          );
+          if (canSend) flushContactOutbox(tacitusId, getState, dispatch);
+        } else if (canSend) {
           try {
             encryptAndSend1to1Message(
               getState() as RootState,
@@ -745,46 +833,22 @@ export const registerMessaggiListeners = (
             );
             dispatch(statoCrittograficoAggiornato());
           } catch (reason) {
-            if (state.outbox !== undefined) {
-              dispatch(
-                outboxAccodata({
-                  id: messageId,
-                  kind: 'contatto.messaggio',
-                  contattoId: tacitusId,
-                  testo,
-                  creatoIl,
-                  ...(rispostaA ? { rispostaA } : {}),
-                }),
-              );
-            } else {
-              dispatch(
-                messaggioNonInviato({
-                  tacitusId,
-                  messageId,
-                  testo,
-                  ...(rispostaA ? { rispostaA } : {}),
-                }),
-              );
-              dispatch(
-                erroreMostrato(
-                  reason instanceof Error
-                    ? reason.message
-                    : 'Invio non riuscito.',
-                ),
-              );
-            }
+            dispatch(
+              messaggioNonInviato({
+                tacitusId,
+                messageId,
+                testo,
+                ...(rispostaA ? { rispostaA } : {}),
+              }),
+            );
+            dispatch(
+              erroreMostrato(
+                reason instanceof Error
+                  ? reason.message
+                  : 'Invio non riuscito.',
+              ),
+            );
           }
-        } else if (state.outbox !== undefined) {
-          dispatch(
-            outboxAccodata({
-              id: messageId,
-              kind: 'contatto.messaggio',
-              contattoId: tacitusId,
-              testo,
-              creatoIl,
-              ...(rispostaA ? { rispostaA } : {}),
-            }),
-          );
         } else {
           dispatch(
             messaggioNonInviato({
@@ -834,6 +898,14 @@ export const registerMessaggiListeners = (
         const canSend = canDeliver1to1Now(state, tacitusId, activeSessions);
         const nowMs = resolvedPorts.clock();
 
+        if (
+          !verificaCapienzaOutbox(
+            state.outbox,
+            `react:${tacitusId}:${targetMessageId}`,
+            dispatch,
+          )
+        )
+          return;
         dispatch(
           reazioneApplicata({
             tacitusId,
@@ -1003,6 +1075,7 @@ export const registerMessaggiListeners = (
         const canSend = canDeliver1to1Now(state, tacitusId, activeSessions);
         const nowMs = resolvedPorts.clock();
 
+        if (!verificaCapienzaOutbox(state.outbox, outboxId, dispatch)) return;
         dispatch(
           messaggioFissatoApplicato({
             tacitusId,
@@ -1126,13 +1199,16 @@ export const registerMessaggiListeners = (
 
   startListening({
     actionCreator: messaggioConfermatoRelay,
-    effect: ({ payload: richiesta }) => {
+    effect: ({ payload: richiesta }, { getState, dispatch }) => {
+      modifiche.conclusa(richiesta, true, getState(), dispatch);
       const messageId = pendingSent.get(richiesta);
       if (messageId) {
         pendingSent.delete(richiesta);
         const fanout = pendingFanouts.get(messageId);
         if (fanout) {
           fanout.succeededTargets += 1;
+          if (fanout.succeededTargets === 1 && getState().outbox)
+            dispatch(outboxRimossa(messageId));
           if (
             fanout.succeededTargets + fanout.failedTargets >=
             fanout.totalTargets
@@ -1171,18 +1247,46 @@ export const registerMessaggiListeners = (
 
   startListening({
     actionCreator: erroreMessaggioRelayRicevuto,
-    effect: ({ payload }, { dispatch }) => {
+    effect: ({ payload }, { dispatch, getState }) => {
+      const aggiornamento = modifiche.conclusa(
+        payload.richiesta,
+        false,
+        getState(),
+        dispatch,
+      );
+      if (
+        aggiornamento &&
+        'contattoId' in aggiornamento &&
+        erroreConsegnaTemporaneo(payload.codice)
+      ) {
+        const { contattoId } = aggiornamento;
+        ritenti.pianifica(contattoId, aggiornamento, getState, () =>
+          flushContactOutbox(contattoId, getState, dispatch),
+        );
+        return;
+      }
       const messageId = pendingSent.get(payload.richiesta);
       if (messageId) {
         pendingSent.delete(payload.richiesta);
         const fanout = pendingFanouts.get(messageId);
         if (fanout) {
           fanout.failedTargets += 1;
+          if (erroreConsegnaTemporaneo(payload.codice)) fanout.retryable = true;
           if (
             fanout.failedTargets === fanout.totalTargets &&
             fanout.succeededTargets === 0
           ) {
             pendingFanouts.delete(messageId);
+            const queued = getState().outbox?.items.find(
+              entry => entry.id === messageId,
+            );
+            if (queued && fanout.retryable) {
+              ritenti.pianifica(fanout.tacitusId, queued, getState, () =>
+                flushContactOutbox(fanout.tacitusId, getState, dispatch),
+              );
+              return;
+            }
+            if (queued) dispatch(outboxRimossa(messageId));
             dispatch(
               messaggioNonInviato({
                 tacitusId: fanout.tacitusId,
@@ -1286,8 +1390,9 @@ export const registerMessaggiListeners = (
   });
 
   startListening({
-    actionCreator: relayDisconnesso,
+    matcher: isAnyOf(relayDisconnesso, statoApplicazioneBloccato),
     effect: () => {
+      ritenti.azzera();
       drainingOfflineQueue = false;
       pendingFanouts.clear();
       pendingSent.clear();
@@ -1295,6 +1400,7 @@ export const registerMessaggiListeners = (
       pendingReactions.clear();
       pendingPinFanouts.clear();
       pendingPins.clear();
+      modifiche.azzera();
     },
   });
 
@@ -1322,6 +1428,71 @@ export const registerMessaggiListeners = (
       if ((getState() as RootState).outbox !== undefined) {
         dispatch(outboxContattoPulita(tacitusId));
       }
+    },
+  });
+
+  startListening({
+    actionCreator: modificaRichiesta,
+    effect: (
+      { payload: { target, messageId, testo } },
+      { dispatch, getState },
+    ) => {
+      if (target.scope === 'gruppo') return;
+      const state = getState();
+      const chat =
+        target.scope === 'salvati'
+          ? state.messaggiSalvati.dati
+          : state.conversazioni.perContatto[target.tacitusId];
+      if (!chat) return;
+      const index = chat.messaggi.findIndex(item => item.id === messageId);
+      const original = chat.messaggi[index];
+      const text = testo.trim();
+      if (
+        !original ||
+        !isEditableMessage(original) ||
+        !text ||
+        text === original.testo ||
+        text.length > MAX_MESSAGE_LENGTH
+      )
+        return;
+      const modificatoIl = Math.max(
+        resolvedPorts.clock(),
+        (original.modificatoIl ?? 0) + 1,
+      );
+      const messaggio = { ...original, testo: text, modificatoIl };
+      if (target.scope === 'salvati') {
+        dispatch(
+          messaggioAggiornato({
+            index,
+            op: { kind: 'messaggio.salvato', messaggio },
+          }),
+        );
+        return;
+      }
+      const contattoId = target.tacitusId;
+      if (
+        state.relazioni.relazioni[contattoId]?.stato !== 'attiva' ||
+        state.relazioni.blocchi[contattoId]
+      )
+        return;
+      const outboxId = `edit:${contattoId}:${messageId}`;
+      if (!verificaCapienzaOutbox(state.outbox, outboxId, dispatch)) return;
+      dispatch(
+        messaggioAggiornato({
+          index,
+          op: { kind: 'messaggio.contatto', contattoId, messaggio },
+        }),
+      );
+      dispatch(
+        outboxAccodata({
+          kind: 'contatto.modifica',
+          id: outboxId,
+          contattoId,
+          messageId,
+          creatoIl: modificatoIl,
+        }),
+      );
+      flushContactOutbox(contattoId, getState, dispatch);
     },
   });
 
@@ -1362,6 +1533,44 @@ export const registerMessaggiListeners = (
               payload.tacitusId
             ]?.messaggi.some(item => item.id === message.message_id) ?? false;
           const contenuto = parseContenutoMessaggio(message.content);
+          if (contenuto?.type === 'chat.edit') {
+            const contattoId = payload.tacitusId;
+            const chat = getState().conversazioni.perContatto[contattoId];
+            if (chat) {
+              const index = chat.messaggi.findIndex(
+                item => item.id === contenuto.targetMessageId,
+              );
+              const target = chat.messaggi[index];
+              if (
+                target?.direzione === 'ricevuto' &&
+                modificaPiuRecente(target, contenuto.text, message.created_at)
+              ) {
+                dispatch(
+                  messaggioAggiornato({
+                    index,
+                    op: {
+                      kind: 'messaggio.contatto',
+                      contattoId,
+                      messaggio: {
+                        ...target,
+                        testo: contenuto.text,
+                        modificatoIl: message.created_at,
+                      },
+                    },
+                  }),
+                );
+              }
+            }
+            dispatch(statoCrittograficoAggiornato());
+            return;
+          }
+          if (
+            contenuto?.type === 'group.vote' ||
+            contenuto?.type === 'group.poll'
+          ) {
+            dispatch(statoCrittograficoAggiornato());
+            return;
+          }
           if (contenuto?.type === 'chat.contact') {
             if (alreadyExists) {
               dispatch(statoCrittograficoAggiornato());
@@ -1446,6 +1655,18 @@ export const registerMessaggiListeners = (
             }
             return;
           }
+          if (contenuto?.type === 'chat.attachment') {
+            dispatch(statoCrittograficoAggiornato());
+            await resolvedPorts.attachmentInbox?.riceviAllegato({
+              scope: 'contatto',
+              scopeId: payload.tacitusId,
+              fromId: payload.tacitusId,
+              manifest: contenuto,
+              creatoIl: message.created_at,
+              notify: !drainingOfflineQueue,
+            });
+            return;
+          }
           if (contenuto?.type === 'chat.voice') {
             if (alreadyExists) {
               dispatch(statoCrittograficoAggiornato());
@@ -1492,12 +1713,14 @@ export const registerMessaggiListeners = (
             return;
           }
           dispatch(statoCrittograficoAggiornato());
-          if (
-            await riceviFrameFileContatto(payload.tacitusId, message.content)
-          ) {
-            return;
-          }
-          await riceviAlbum(payload.tacitusId, message.content);
+          const transferFrame: Parameters<typeof riceviAlbum> = [
+            payload.tacitusId,
+            message.content,
+          ];
+          if (resolvedPorts.attachmentInbox)
+            transferFrame.push(resolvedPorts.attachmentInbox);
+          if (await riceviFrameFileContatto(...transferFrame)) return;
+          await riceviAlbum(...transferFrame);
           return;
         }
         const alreadyExists =
@@ -1547,6 +1770,7 @@ export const registerMessaggiListeners = (
           activeSessions,
         );
 
+        if (!verificaCapienzaOutbox(state.outbox, messageId, dispatch)) return;
         dispatch(
           messaggioInviato({
             tacitusId: payload.tacitusId,
@@ -1560,7 +1784,20 @@ export const registerMessaggiListeners = (
           }),
         );
 
-        if (canSend) {
+        if (state.outbox !== undefined) {
+          dispatch(
+            outboxAccodata({
+              id: messageId,
+              kind: 'contatto.messaggio',
+              contattoId: payload.tacitusId,
+              testo: '',
+              creatoIl,
+              contattoCondiviso: payload.contatto,
+            }),
+          );
+          if (canSend)
+            flushContactOutbox(payload.tacitusId, getState, dispatch);
+        } else if (canSend) {
           try {
             encryptAndSend1to1Message(
               getState() as RootState,
@@ -1573,45 +1810,21 @@ export const registerMessaggiListeners = (
             );
             dispatch(statoCrittograficoAggiornato());
           } catch (reason) {
-            if (state.outbox !== undefined) {
-              dispatch(
-                outboxAccodata({
-                  id: messageId,
-                  kind: 'contatto.messaggio',
-                  contattoId: payload.tacitusId,
-                  testo: '',
-                  creatoIl,
-                  contattoCondiviso: payload.contatto,
-                }),
-              );
-            } else {
-              dispatch(
-                messaggioNonInviato({
-                  tacitusId: payload.tacitusId,
-                  messageId,
-                  testo: '',
-                }),
-              );
-              dispatch(
-                erroreMostrato(
-                  reason instanceof Error
-                    ? reason.message
-                    : 'Condivisione contatto non riuscita.',
-                ),
-              );
-            }
+            dispatch(
+              messaggioNonInviato({
+                tacitusId: payload.tacitusId,
+                messageId,
+                testo: '',
+              }),
+            );
+            dispatch(
+              erroreMostrato(
+                reason instanceof Error
+                  ? reason.message
+                  : 'Condivisione contatto non riuscita.',
+              ),
+            );
           }
-        } else if (state.outbox !== undefined) {
-          dispatch(
-            outboxAccodata({
-              id: messageId,
-              kind: 'contatto.messaggio',
-              contattoId: payload.tacitusId,
-              testo: '',
-              creatoIl,
-              contattoCondiviso: payload.contatto,
-            }),
-          );
         } else {
           dispatch(
             messaggioNonInviato({
@@ -1648,14 +1861,15 @@ export const registerMessaggiListeners = (
         ) {
           return;
         }
-        const creatoIl = resolvedPorts.clock();
-        const messageId = generaMessaggioId();
+        const creatoIl = payload.creatoIl ?? resolvedPorts.clock();
+        const messageId = payload.messageId ?? generaMessaggioId();
         const canSend = canDeliver1to1Now(
           state,
           payload.tacitusId,
           activeSessions,
         );
 
+        if (!verificaCapienzaOutbox(state.outbox, messageId, dispatch)) return;
         dispatch(
           messaggioInviato({
             tacitusId: payload.tacitusId,
@@ -1669,7 +1883,19 @@ export const registerMessaggiListeners = (
           }),
         );
 
-        if (canSend) {
+        if (state.outbox !== undefined) {
+          dispatch(
+            outboxAccodata({
+              id: messageId,
+              kind: 'contatto.vocale',
+              contattoId: payload.tacitusId,
+              vocale,
+              creatoIl,
+            }),
+          );
+          if (canSend)
+            flushContactOutbox(payload.tacitusId, getState, dispatch);
+        } else if (canSend) {
           try {
             encryptAndSend1to1Message(
               getState() as RootState,
@@ -1683,43 +1909,21 @@ export const registerMessaggiListeners = (
             );
             dispatch(statoCrittograficoAggiornato());
           } catch (reason) {
-            if (state.outbox !== undefined) {
-              dispatch(
-                outboxAccodata({
-                  id: messageId,
-                  kind: 'contatto.vocale',
-                  contattoId: payload.tacitusId,
-                  vocale,
-                  creatoIl,
-                }),
-              );
-            } else {
-              dispatch(
-                messaggioNonInviato({
-                  tacitusId: payload.tacitusId,
-                  messageId,
-                  testo: '',
-                }),
-              );
-              dispatch(
-                erroreMostrato(
-                  reason instanceof Error
-                    ? reason.message
-                    : 'Invio messaggio vocale non riuscito.',
-                ),
-              );
-            }
+            dispatch(
+              messaggioNonInviato({
+                tacitusId: payload.tacitusId,
+                messageId,
+                testo: '',
+              }),
+            );
+            dispatch(
+              erroreMostrato(
+                reason instanceof Error
+                  ? reason.message
+                  : 'Invio messaggio vocale non riuscito.',
+              ),
+            );
           }
-        } else if (state.outbox !== undefined) {
-          dispatch(
-            outboxAccodata({
-              id: messageId,
-              kind: 'contatto.vocale',
-              contattoId: payload.tacitusId,
-              vocale,
-              creatoIl,
-            }),
-          );
         } else {
           dispatch(
             messaggioNonInviato({
@@ -1790,12 +1994,7 @@ export const registerMessaggiListeners = (
       if (state.outbox?.items.length) {
         const contactIds = new Set<TacitusId>();
         for (const item of state.outbox.items) {
-          if (
-            item.kind === 'contatto.messaggio' ||
-            item.kind === 'contatto.reazione' ||
-            item.kind === 'contatto.pin' ||
-            item.kind === 'contatto.vocale'
-          ) {
+          if ('contattoId' in item) {
             contactIds.add(item.contattoId);
           }
         }

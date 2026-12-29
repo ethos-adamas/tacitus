@@ -64,9 +64,13 @@ const ChatSearchBar = ({
       <input
         ref={inputRef}
         type="search"
+        data-private-edit
         className="chat-search-input"
         aria-label="Cerca nella conversazione"
-        placeholder="Cerca in questa chat…"
+        placeholder="Testo o da:nome"
+        title={
+          'Filtra per mittente con da:nome o da:"Nome Cognome" seguito dal testo'
+        }
         value={query}
         onChange={handleChange}
         onKeyDown={handleKeyDown}

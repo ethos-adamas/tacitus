@@ -365,8 +365,7 @@ describe('Messaggi salvati e gesture swipe PWA su mobile', () => {
     const playButton = screen.getByRole('button', {
       name: 'Riproduci messaggio vocale',
     });
-    const audio = document.querySelector('audio') as HTMLAudioElement;
-    vi.spyOn(audio, 'play').mockResolvedValue(undefined);
+    vi.spyOn(HTMLMediaElement.prototype, 'play').mockResolvedValue(undefined);
 
     // When: clicca Play sulla bolla vocale -> decifra/carica via loadAndDecryptVoiceMessage
     await act(async () => {
@@ -374,6 +373,8 @@ describe('Messaggi salvati e gesture swipe PWA su mobile', () => {
     });
 
     // Then
-    expect(loadVoiceSpy).toHaveBeenCalledWith(fakeIdentity, savedVocale);
+    expect(loadVoiceSpy).toHaveBeenCalledWith(fakeIdentity, savedVocale, {
+      scopeId: aliceId,
+    });
   });
 });

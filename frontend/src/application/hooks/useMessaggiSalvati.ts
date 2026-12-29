@@ -1,6 +1,5 @@
 import { useCallback } from 'react';
 import type { RiferimentoRisposta } from '../../domain/messaggi';
-import { prepareImages } from '../../infrastructure/album/album';
 import { registraEmojiReazione } from '../../infrastructure/emoji/reactionFrequency';
 import { leggiIdentitaLocale } from '../../infrastructure/identity/identitaLocaleCorrente';
 import { announceLocalSyncedAsset } from '../../infrastructure/media/assetSyncBridge';
@@ -79,33 +78,35 @@ export const useMessaggiSalvati = () => {
   }, [dispatch, ownId, store]);
 
   const salvaFoto = useCallback(
-    (files: File[]) => {
-      if (!ownId) return;
-      void (async () => {
-        try {
-          const images = await prepareImages(files);
-          const id = crypto.randomUUID();
-          await saveAlbum(leggiIdentitaLocale(), ownId, id, images);
-          dispatch(
-            messaggioSalvatoAggiunto({
-              id,
-              direzione: 'inviato',
-              testo: '',
-              creatoIl: Date.now(),
-              album: { id, count: images.length },
-            }),
-          );
-          void announceLocalSyncedAsset('album', ownId, id);
-        } catch (reason) {
-          segnalaErroreAllegato(reason);
-        }
-      })();
+    async (images: Uint8Array[], caption = '') => {
+      if (!ownId) return false;
+      try {
+        const id = crypto.randomUUID();
+        await saveAlbum(leggiIdentitaLocale(), ownId, id, images);
+        const current = store.getState().identitaLocale;
+        if (current.stato !== 'pronta' || current.identita.tacitusId !== ownId)
+          return false;
+        dispatch(
+          messaggioSalvatoAggiunto({
+            id,
+            direzione: 'inviato',
+            testo: caption,
+            creatoIl: Date.now(),
+            album: { id, count: images.length },
+          }),
+        );
+        void announceLocalSyncedAsset('album', ownId, id);
+        return true;
+      } catch (reason) {
+        segnalaErroreAllegato(reason);
+        return false;
+      }
     },
-    [dispatch, ownId, segnalaErroreAllegato],
+    [dispatch, ownId, segnalaErroreAllegato, store],
   );
 
   const salvaFile = useCallback(
-    (file: File) => {
+    (file: File, caption = '') => {
       if (!ownId) return;
       void (async () => {
         try {
@@ -114,7 +115,7 @@ export const useMessaggiSalvati = () => {
             messaggioSalvatoAggiunto({
               id: meta.id,
               direzione: 'inviato',
-              testo: '',
+              testo: caption,
               creatoIl: Date.now(),
               file: meta,
             }),
@@ -198,6 +199,5 @@ export const useMessaggiSalvati = () => {
     rispostaInCorso,
     salvaFile,
     salvaFoto,
-    segnalaErroreAllegato,
   };
 };

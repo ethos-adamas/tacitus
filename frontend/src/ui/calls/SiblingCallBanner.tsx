@@ -51,7 +51,7 @@ const SiblingCallBanner = ({
     <div className={className} role="region" aria-label={ariaLabel}>
       <div className="sibling-call-info">
         <PhoneCall size={16} className="sibling-call-icon" aria-hidden="true" />
-        <span className="sibling-call-text" title={summaryLabel}>
+        <span data-private className="sibling-call-text" title={summaryLabel}>
           {summaryLabel}
         </span>
       </div>

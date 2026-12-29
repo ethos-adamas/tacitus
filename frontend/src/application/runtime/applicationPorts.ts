@@ -1,5 +1,9 @@
 import type { BundleMigrazione } from '../../domain/mergeIdentita';
 import type { PersistedState } from '../../domain/persistenza';
+import type {
+  AttachmentPort,
+  AttachmentInbox,
+} from '../transfers/attachmentPort';
 import * as identitaLocaleCorrente from '../../infrastructure/identity/identitaLocaleCorrente';
 import type { LocalIdentity } from '../../infrastructure/identity/localIdentityTypes';
 import * as localPersistence from '../../infrastructure/persistence/localPersistence';
@@ -37,6 +41,8 @@ export type ApplicationPorts = Readonly<{
   secureSessions: SessioniSicure;
   groupSessions: SessioniGruppo;
   persistence: PersistencePort;
+  attachments?: AttachmentPort;
+  attachmentInbox?: AttachmentInbox;
   messageVisibility: MessageVisibilityPort;
   clock: () => number;
 }>;

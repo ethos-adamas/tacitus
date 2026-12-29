@@ -1,4 +1,6 @@
 import {
+  lazy,
+  Suspense,
   useCallback,
   useContext,
   useEffect,
@@ -11,7 +13,7 @@ import {
   type FocusEvent as ReactFocusEvent,
   type KeyboardEvent as ReactKeyboardEvent,
 } from 'react';
-import { ChevronUp, Plus, X } from 'lucide-react';
+import { Pencil, ChevronUp, Plus, X } from 'lucide-react';
 import { ReactReduxContext } from 'react-redux';
 import type { GroupId } from '../../domain/gruppi';
 import type { TacitusId } from '../../domain/tacitusId';
@@ -23,7 +25,7 @@ import {
   rifiutaFileContatto,
   rispondiFileContatto,
 } from '../../application/files/trasferimentiFile';
-import { formatFileSize } from '../../domain/messaggi';
+import { formatFileSize, MAX_MESSAGE_LENGTH } from '../../domain/messaggi';
 import { consensoFotoCambiato } from '../../application/store/albumSlice';
 import { chiaveRevisioneAssetSync } from '../../application/store/dispositiviSlice';
 import { useDispatch, useSelector } from '../../application/store/hooks';
@@ -34,7 +36,7 @@ import {
   requestMissingSyncedAsset,
 } from '../../infrastructure/media/assetSyncBridge';
 import { loadAlbum } from '../../infrastructure/persistence/localPersistence';
-import { SelectField } from '../kit/Fields';
+import { SelectField, TextInput } from '../kit/Fields';
 import { Button } from '../kit/Button';
 import {
   formatSendingFallbackLabel,
@@ -273,11 +275,15 @@ export const AlbumConsent = ({ tacitusId }: { tacitusId: TacitusId }) => {
   );
 };
 
+const PhotoEditor = lazy(() => import('./PhotoEditor'));
+type PhotoEdit = (id: string, bytes: Uint8Array) => void;
 type FotoPreview = Readonly<{ id: string; src: string }>;
 
 type AlbumPreviewProps = {
+  personal?: boolean;
   scopeKey?: TacitusId | GroupId;
   foto: readonly FotoPreview[];
+  onEdit?: PhotoEdit;
   preparing: boolean;
   sending: boolean;
   sendDisabled: boolean;
@@ -288,10 +294,13 @@ type AlbumPreviewProps = {
   onDismissFocus?: () => void;
   onRemove: (fotoId: string) => void;
   onCancel: () => void;
+  caption?: string;
+  onCaption?: (caption: string) => void;
   onSend: () => void;
 };
 
 type PhotoThumbnailProps = {
+  onEdit?: PhotoEdit;
   foto: FotoPreview;
   index: number;
   disabled: boolean;
@@ -302,6 +311,7 @@ type PhotoThumbnailProps = {
 };
 
 const PhotoThumbnail = ({
+  onEdit,
   disabled,
   foto,
   index,
@@ -310,6 +320,10 @@ const PhotoThumbnail = ({
   sendingState,
   tabIndex,
 }: PhotoThumbnailProps) => {
+  const [editing, setEditing] = useState(false);
+  const close = () => setEditing(false);
+  const edit = () => setEditing(true);
+  const apply = (bytes: Uint8Array) => onEdit?.(foto.id, bytes);
   const remove = () => onRemove(foto.id, index);
   const sendingAltSuffix =
     sendingState === 'sent'
@@ -320,7 +334,23 @@ const PhotoThumbnail = ({
           ? ' (in coda)'
           : '';
   return (
-    <figure data-sending-state={sendingState}>
+    <figure data-private data-sending-state={sendingState}>
+      {!sending && onEdit && (
+        <Button
+          variant="ghost"
+          className="edit-photo"
+          disabled={disabled}
+          tabIndex={tabIndex}
+          aria-label={'Modifica foto ' + (index + 1)}
+          onClick={edit}>
+          <Pencil size={14} />
+        </Button>
+      )}
+      {editing && !sending && (
+        <Suspense fallback={null}>
+          <PhotoEditor src={foto.src} onClose={close} onApply={apply} />
+        </Suspense>
+      )}
       <img src={foto.src} alt={`Anteprima ${index + 1}${sendingAltSuffix}`} />
       {!sending && (
         <Button
@@ -341,6 +371,10 @@ const PhotoThumbnail = ({
 };
 
 export const AlbumPreview = ({
+  personal,
+  onEdit,
+  caption,
+  onCaption,
   canAddMore = false,
   foto,
   onAbortSend,
@@ -355,6 +389,18 @@ export const AlbumPreview = ({
   sendDisabled,
   sending,
 }: AlbumPreviewProps) => {
+  const handleCaption = (event: ChangeEvent<HTMLInputElement>) =>
+    onCaption?.(event.currentTarget.value);
+  const captionKeyDown = (event: ReactKeyboardEvent<HTMLInputElement>) => {
+    if (
+      event.key === 'Enter' &&
+      !event.nativeEvent.isComposing &&
+      !sendDisabled
+    ) {
+      event.preventDefault();
+      onSend();
+    }
+  };
   const panelId = useId();
   const dockRef = useRef<HTMLElement>(null);
   const toggleRef = useRef<HTMLButtonElement>(null);
@@ -553,7 +599,9 @@ export const AlbumPreview = ({
       onKeyDown={handleDockKeyDown}>
       <div className="album-dock">
         <div className="album-dock-header">
-          <div className="album-dock-summary">
+          <div
+            className="album-dock-summary"
+            data-private={collapsed && activeThumb ? true : undefined}>
             {collapsed && activeThumb && (
               <img
                 className="album-dock-mini-thumb"
@@ -592,6 +640,20 @@ export const AlbumPreview = ({
               </>
             )}
           </div>
+          {onCaption && hasPreviewItems && !sending && !collapsed && (
+            <div className="album-caption">
+              <TextInput
+                data-private-edit
+                value={caption}
+                maxLength={MAX_MESSAGE_LENGTH}
+                aria-label="Didascalia foto"
+                placeholder="Didascalia facoltativa"
+                onChange={handleCaption}
+                onKeyDown={captionKeyDown}
+                tabIndex={bodyTabIndex}
+              />
+            </div>
+          )}
           <button
             ref={toggleRef}
             type="button"
@@ -645,6 +707,7 @@ export const AlbumPreview = ({
                   aria-label={sending ? 'Foto in invio' : undefined}>
                   {foto.map((item, index) => (
                     <PhotoThumbnail
+                      onEdit={onEdit}
                       key={item.id}
                       foto={item}
                       index={index}
@@ -705,7 +768,7 @@ export const AlbumPreview = ({
                       tabIndex={bodyTabIndex}
                       onClick={onSend}>
                       <span className="album-dock-action-label">
-                        Invia album
+                        {personal ? 'Salva album' : 'Invia album'}
                       </span>
                     </Button>
                   </>
@@ -767,7 +830,7 @@ export const AlbumTransferStatus = (props: AlbumTransferStatusProps) => {
       )}
       {fileOffer && (
         <div className="album-consent" role="status">
-          <p>Accettare il file «{fileOffer.name}»?</p>
+          <p data-private>Accettare il file «{fileOffer.name}»?</p>
           <small>
             Dimensione: {formatFileSize(fileOffer.size)}. Accettando, i
             successivi allegati di questo contatto saranno accettati

@@ -41,7 +41,7 @@ import type { AppStore, RootState } from '../store/rootReducer';
 
 export type GroupTransferFrameBase = Extract<
   ContenutoMessaggio,
-  { type: `group.${string}` }
+  { type: `group.album.${string}` | `group.file.${string}` }
 >;
 
 export type GroupOutgoingChunk<TFrame extends GroupTransferFrameBase> =

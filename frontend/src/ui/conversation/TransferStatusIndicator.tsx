@@ -8,7 +8,17 @@ import {
   type KeyboardEvent as ReactKeyboardEvent,
   type PointerEvent as ReactPointerEvent,
 } from 'react';
-import { ArrowDownToLine, ArrowUpFromLine, Loader2 } from 'lucide-react';
+import {
+  ArrowDownToLine,
+  ArrowUpFromLine,
+  Loader2,
+  Pause,
+  Play,
+} from 'lucide-react';
+import {
+  annullaAllegato,
+  riprendiAllegato,
+} from '../../application/transfers/allegati';
 import { annullaAlbum } from '../../application/album/trasferimentiAlbum';
 import { annullaAlbumGruppo } from '../../application/album/trasferimentiAlbumGruppo';
 import { annullaFile } from '../../application/files/trasferimentiFile';
@@ -64,6 +74,7 @@ const TransferStatusIndicator = (props: TransferStatusIndicatorProps) => {
   const panelId = useId();
   const statusId = useId();
   const progress = useSelector(state => state.album.progresso[props.tacitusId]);
+  const paused = useSelector(state => state.album.sospesi?.[props.tacitusId]);
   const hasProgress = Boolean(progress);
 
   const [open, setOpen] = useState(false);
@@ -268,9 +279,15 @@ const TransferStatusIndicator = (props: TransferStatusIndicatorProps) => {
 
   const handleCancelTransfer = () => {
     closePopover();
+    if (annullaAllegato(props.tacitusId)) return;
     annullaFile(props.tacitusId);
     if (props.scope === 'gruppo') annullaAlbumGruppo(props.tacitusId);
     else annullaAlbum(props.tacitusId);
+  };
+
+  const handleResumeTransfer = () => {
+    closePopover();
+    riprendiAllegato(props.tacitusId);
   };
 
   return (
@@ -319,7 +336,11 @@ const TransferStatusIndicator = (props: TransferStatusIndicatorProps) => {
           />
         </svg>
         <span className="transfer-status-icon" aria-hidden="true">
-          {renderDirectionIcon(direction, 15)}
+          {paused ? (
+            <Pause size={15} aria-hidden="true" />
+          ) : (
+            renderDirectionIcon(direction, 15)
+          )}
         </span>
       </Button>
 
@@ -342,6 +363,16 @@ const TransferStatusIndicator = (props: TransferStatusIndicatorProps) => {
           <span id={statusId} className="transfer-status-text">
             {progress}
           </span>
+          {paused && (
+            <Button
+              type="button"
+              aria-label="Riprendi trasferimento"
+              title="Riprendi trasferimento"
+              className="icon-button"
+              onClick={handleResumeTransfer}>
+              <Play size={16} aria-hidden="true" />
+            </Button>
+          )}
           <Button
             type="button"
             variant="danger"

@@ -57,6 +57,7 @@ const Feedback = () => {
     <>
       {feedback.errore && (
         <p
+          data-private
           className={errorExiting ? 'toast toast-exiting' : 'toast'}
           role="alert"
           data-state={errorExiting ? 'exiting' : 'visible'}>
@@ -71,7 +72,7 @@ const Feedback = () => {
         </p>
       )}
       {feedback.avviso && (
-        <p className="toast success" role="status">
+        <p data-private className="toast success" role="status">
           {feedback.avviso}
         </p>
       )}

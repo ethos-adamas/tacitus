@@ -1,14 +1,16 @@
-# Client Tacitus (v5.2.0)
+# Client Tacitus (v5.3.0)
 
 SPA React/TypeScript/Vite distribuita come **Progressive Web App (PWA) pura** installabile su smartphone e desktop (con `manifest.webmanifest`, icone e Service Worker `/sw.js`), appoggiata al core Rust `tacitus-protocol` V5 Suite `0x05` compilato in WebAssembly.
 
 Per la panoramica utente vedi [`../README.md`](../README.md); per il linguaggio di dominio e i dettagli architetturali vedi [`CONTEXT.md`](CONTEXT.md) e [`../DESIGN.md`](../DESIGN.md).
 
-## Funzionalità principali (v5.2.0)
+## Funzionalità principali (v5.3.0)
 
 - **Identità post-quantistica Suite `0x05` e Blocco app con passcode**: chiave `ECDSA P-256` WebCrypto non esportabile + seme `ML-DSA-65` sigillato in IndexedDB; cambio nickname firmato con propagazione live; **Blocco app con passcode** opzionale (`PBKDF2-HMAC-SHA-256`, `600.000` iterazioni) e blocco automatico per inattività.
 - **Chat 1:1, Gruppi E2EE e Messaggi salvati**: cronologia a finestra scorrevole (zero mount dell'intera cronologia), risposte (incluso doppio clic su desktop), reazioni emoji, messaggi fissati a catena, menzioni `@nickname`/`@all` con completamento da tastiera, ricerca in chat e globale (`Ctrl+K`), chat fissate riordinabili, **chat archiviate** (con pull-down mobile) e **nomi locali** per i contatti.
-- **Foto, file e vocali**: preparazione e invio foto con pannello a fisarmonica compatto e pulizia automatica di tutti i metadati; file originali con consenso esplicito; messaggi vocali con onda acustica dal vivo, consegna offline fino a 7 giorni e riparazione EBML WebM (`voiceWebmRepair.ts`) per riproduzione e ricerca affidabili su tutti i browser.
+- **Modalità offline** — Il service worker di produzione installa le sole risorse statiche del build. Testi, vocali e allegati in coda sono conservati cifrati in IndexedDB. I trasferimenti riprendono dopo lo sblocco e il drenaggio della coda del relay. Vedi [ADR 0005](../docs/adr/0005-asynchronous-attachments.md).
+- **Foto, video, file e vocali** — Il composer include fotocamera, didascalie, modifica delle immagini e un catalogo locale di adesivi e GIF. Il lettore vocale è condiviso fra le chat. Le anteprime PDF usano un worker locale. *Dati e archiviazione* permette di verificare le copie sui dispositivi collegati, pulire gli allegati ed esportare il testo della cronologia con password.
+- **Organizzazione e privacy** — Selezione multipla, inoltro, modifica del testo, ricerca per mittente, etichette, liste e promemoria nei salvati. Anteprima e Ultra Privacy sono preferenze distinte, inizialmente disattivate. I sondaggi nei gruppi sono visibili ai soli membri e i voti sono attribuibili.
 - **Chiamate audio/video e condivisione schermo (SFrame v5)**: chiamate 1:1 e di gruppo (fino a 8 partecipanti) con **webcam e condivisione schermo simultanee**, volume per partecipante (`0%`–`200%`), menu contestuale *Adatta/Riempi* sul riquadro video e gestione multi-dispositivo (*Trasferisci* o *Aggiungi questo dispositivo*).
 - **Multi-dispositivo paritario (1–5 dispositivi)**: abbinamento via QR v3 (`tacitus-pair://v3/`) con commitment SHA-256, Passkey WebAuthn opzionale e sincronizzazione cifrata end-to-end basata su HLC/CRDT di chat, media, preferenze, chat fissate/archiviate e nomi locali.
 - **4 temi con zero layout shift**: *Chiaro* e *Scuro* con finitura *Vetro satinato* (con fallback automatici per `prefers-reduced-transparency` e `forced-colors`), *Rétro* ed *Evangelion* (fogli di stile e font dedicati caricati su richiesta).
@@ -54,4 +56,5 @@ npm run test:e2e
 
 - **Vitest (`npm test`)**: copre dominio, reducer, listener, adapter, UI, contratti Wire V5 / SFrame v5, invarianti di layout e zero-layout-shift su tutti e 4 i temi (`src/infrastructure/theme/__test__/themeLayoutStability.test.ts`) e le **9 Architecture Fitness Functions** (`src/__test__/architectureFitness.test.ts`).
 - **Playwright (`npm run test:e2e`)**: esercita gli scenari completi contro il backend locale su Chromium desktop e viewport mobile (`Pixel 7`), inclusi richieste di contatto, gruppi, chiamate distribuite, allegati, temi, multi-dispositivo e PWA.
+- **Riavvio senza rete** — Dopo la build di produzione e `cargo build -p tacitus-backend --locked` dalla radice, esegui `node --test scripts/__test__/upgrade-offline.mjs` da `frontend/`. Con `TACITUS_PREVIOUS_DIST` puoi indicare la cartella `dist` della versione di partenza. Il test chiude e riavvia Chromium con lo stesso profilo, recupera un allegato e una conversazione, registra un vocale e verifica la consegna alla riconnessione.
 - **Prestazioni (`npm run test:perf`)**: misura la latenza tasto→frame del compositore con cronologia crescente (`TACITUS_PERF_HISTORY=0,200,500`); in esecuzione si può attivare `localStorage.setItem('tacitus.perf', '1')` per loggare frame lunghi e input lenti.

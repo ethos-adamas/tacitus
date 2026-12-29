@@ -1,7 +1,10 @@
 use crate::{
-    application::relay::ErroreRelay,
+    application::{ports::archivio_relay::ArchivioIdentita, relay::ErroreRelay},
     domain::{
-        gruppi::{documento_creatore_atteso, verifica_certificato_membro},
+        gruppi::{
+            GroupId, ModificaRuolo, ModificaRuoloVerificata, documento_creatore_atteso,
+            verifica_certificato_membro,
+        },
         identita::TacitusId,
     },
     infrastructure::wire::FrameClient,
@@ -9,6 +12,26 @@ use crate::{
 
 /// Batches exceeding this signature count are offloaded to Tokio's blocking pool before touching `RelayActor`.
 const SOGLIA_SPAWN_BLOCKING_FIRME: usize = 4;
+
+/// Anche per un dispositivo collegato la firma è dell'Identità, non della chiave dispositivo.
+pub(super) async fn preverifica_ruolo_gruppo(
+    archivio: impl ArchivioIdentita + 'static,
+    mittente: TacitusId,
+    group_id: GroupId,
+    modifica: ModificaRuolo,
+) -> Result<ModificaRuoloVerificata, ErroreRelay> {
+    tokio::task::spawn_blocking(move || {
+        let chiave = archivio
+            .leggi_meta_identita(&mittente)
+            .map_err(|_| ErroreRelay::ServizioNonDisponibile)?
+            .and_then(|meta| meta.public_key)
+            .ok_or(ErroreRelay::RichiestaNonValida)?;
+        ModificaRuoloVerificata::verifica(group_id, mittente, chiave, modifica)
+            .map_err(|_| ErroreRelay::RichiestaNonValida)
+    })
+    .await
+    .map_err(|_| ErroreRelay::ServizioNonDisponibile)?
+}
 
 /// Performs pre-actor hybrid `P-256 + ML-DSA-65` signature verification on WebSocket connection tasks
 /// so `TokioRelayActor` never stalls on PQ verification batches.

@@ -1,4 +1,5 @@
-import { readFileSync } from 'node:fs';
+import { readFileSync, readdirSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { type Plugin } from 'vite';
 import { defineConfig } from 'vitest/config';
 import react from '@vitejs/plugin-react';
@@ -28,6 +29,28 @@ const versionManifestPlugin = (version: string, buildId: string): Plugin => ({
       fileName: 'version.json',
       source: `${JSON.stringify({ version, buildId }, null, 2)}\n`,
     });
+  },
+  writeBundle({ dir }) {
+    if (!dir) throw new Error('Missing output directory');
+    const assets = ['/index.html', '/manifest.webmanifest'];
+    for (const folder of ['assets', 'icons']) {
+      for (const file of readdirSync(join(dir, folder), {
+        withFileTypes: true,
+      })) {
+        if (file.isFile() && !file.name.endsWith('.map'))
+          assets.push(`/${folder}/${file.name}`);
+      }
+    }
+    // The development worker handles push only. Production gets an allowlist
+    // of this build's static files, including deferred components and WASM.
+    const source = readFileSync(
+      new URL('./public/sw.js', import.meta.url),
+      'utf8',
+    );
+    writeFileSync(
+      join(dir, 'sw.js'),
+      `self.appShell = ${JSON.stringify({ buildId, assets })};\n${source}`,
+    );
   },
 });
 

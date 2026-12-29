@@ -69,6 +69,7 @@ impl Relay {
             .or_else(|| {
                 self.gruppi
                     .get(&group_id)
+                    .filter(|g| g.creatore_id == creatore_id)
                     .and_then(|g| g.creatore_identity_nickname.as_deref())
             })
             .unwrap_or(creatore_nickname.as_str());
@@ -87,16 +88,39 @@ impl Relay {
                 return Err(ErroreRelay::RichiestaNonValida);
             }
         }
-        if self
-            .gruppi_sciolti
-            .contains_key(&(group_id.clone(), creatore_id.clone()))
-        {
+        if self.gruppi_sciolti.keys().any(|(gid, _)| gid == &group_id) {
             return Err(ErroreRelay::GruppoSciolto);
         }
 
         if let Some(gruppo) = self.gruppi.get(&group_id) {
-            if gruppo.creatore_id != creatore_id || gruppo.nome != nome {
+            if gruppo.nome != nome || (gruppo.ruoli.is_empty() && gruppo.creatore_id != creatore_id)
+            {
                 return Err(ErroreRelay::RichiestaNonValida);
+            }
+            // After a delegation, a join may only resume an admission already accepted.
+            // Neither old owner credentials nor a hand-crafted revocation sync may change it.
+            if !gruppo.ruoli.is_empty() {
+                if gruppo
+                    .revoche
+                    .get(&mittente)
+                    .is_some_and(|r| r.epoca() >= epoca)
+                {
+                    return Err(ErroreRelay::MembroGruppoRevocato);
+                }
+                if gruppo
+                    .membri_verificati
+                    .get(&mittente)
+                    .is_none_or(|m| m.epoca != epoca)
+                    || gruppo.firme_membri.get(&mittente) != Some(&firma)
+                    || revoche.iter().any(|r| {
+                        gruppo
+                            .revoche
+                            .get(r.destinatario())
+                            .is_none_or(|v| v.epoca() < r.epoca())
+                    })
+                {
+                    return Err(ErroreRelay::RichiestaNonValida);
+                }
             }
             let gia_membro = gruppo.membri_verificati.contains_key(&mittente);
             let gia_partecipante = Self::identita_partecipa_al_gruppo(gruppo, &mittente);
@@ -259,11 +283,16 @@ impl Relay {
                     creatore_id: creatore_id.clone(),
                     creatore_identity_nickname: Some(authoritative_creatore_id_nick.clone()),
                     sessioni_online: HashMap::new(),
+                    ruoli: Vec::new(),
+                    firme_membri: HashMap::new(),
                     membri_verificati: HashMap::new(),
                     inviti_pendenti: HashMap::new(),
                     revoche: HashMap::new(),
                 });
-            if gruppo.creatore_identity_nickname.is_none() {
+            if epoca == epoca_effettiva {
+                gruppo.firme_membri.insert(mittente.clone(), firma);
+            }
+            if gruppo.creatore_identity_nickname.is_none() && gruppo.creatore_id == creatore_id {
                 gruppo.creatore_identity_nickname = Some(authoritative_creatore_id_nick);
             }
 
@@ -299,6 +328,7 @@ impl Relay {
                 if era_membro {
                     gruppo.sessioni_online.remove(&target_id);
                     gruppo.membri_verificati.remove(&target_id);
+                    gruppo.firme_membri.remove(&target_id);
                     if let Some(archivio) = self.archivio.as_ref()
                         && archivio
                             .rimuovi_membro_gruppo(&group_id, &target_id)
@@ -402,9 +432,11 @@ impl Relay {
             .into_iter()
             .take(MAX_GROUP_REVOCATIONS_PER_FRAME)
             .collect();
-        let mut eventi = vec![EventoRelay::Consegna {
+        let mut eventi = self.sincronizza_ruoli(&sessione, &group_id);
+        eventi.push(EventoRelay::Consegna {
             sessione: sessione.clone(),
             evento: EventoSessione::StatoGruppo {
+                revisione_ruoli: self.gruppi[&group_id].ruoli.len(),
                 richiesta,
                 group_id: group_id.clone(),
                 nome,
@@ -413,7 +445,7 @@ impl Relay {
                 revoche: revoche_pagina,
                 totale_revoche,
             },
-        }];
+        });
 
         let partecipanti_chiamata = self.partecipanti_chiamata_gruppo(&group_id);
         if !partecipanti_chiamata.is_empty() {
@@ -504,7 +536,19 @@ impl Relay {
         }
         let (creatore_id, creatore_id_nick) = {
             let gruppo = self.gruppo_attivo(&group_id)?;
-            if gruppo.creatore_id != mittente && !gruppo.membri_verificati.contains_key(&mittente) {
+            if !gruppo.ruoli.is_empty()
+                && revoche.iter().any(|r| {
+                    gruppo
+                        .revoche
+                        .get(r.destinatario())
+                        .is_none_or(|v| v.epoca() < r.epoca())
+                })
+            {
+                return Err(ErroreRelay::RichiestaNonValida);
+            }
+            if gruppo.proprietario() != &mittente
+                && !gruppo.membri_verificati.contains_key(&mittente)
+            {
                 return Err(ErroreRelay::GruppoNonDisponibile);
             }
             (
@@ -608,6 +652,7 @@ impl Relay {
                 if era_membro {
                     gruppo.sessioni_online.remove(&target_id);
                     gruppo.membri_verificati.remove(&target_id);
+                    gruppo.firme_membri.remove(&target_id);
                     membri_db_da_rimuovere.push(target_id.clone());
                     revoche_espulse.push(revoca);
                 }
@@ -726,7 +771,7 @@ impl Relay {
             return Err(ErroreRelay::GruppoSciolto);
         }
         let gruppo_creatore = match self.gruppi.get(&group_id) {
-            Some(gruppo) => gruppo.creatore_id.clone(),
+            Some(gruppo) => gruppo.proprietario().clone(),
             None if self.gruppi_sciolti.keys().any(|(gid, _)| gid == &group_id) => {
                 return Err(ErroreRelay::RichiestaNonValida);
             }
@@ -769,7 +814,9 @@ impl Relay {
         let gruppo = self.rimuovi_gruppo_e_indici(&group_id);
         self.registra_tombstone(
             group_id.clone(),
-            mittente.clone(),
+            gruppo
+                .as_ref()
+                .map_or_else(|| mittente.clone(), |g| g.creatore_id.clone()),
             GruppoScioltoTombstone {
                 firma: firma.clone(),
             },
@@ -846,30 +893,29 @@ impl Relay {
         let mittente = self.identita_della_sessione(sessione)?.clone();
         {
             let gruppo = self.gruppo_attivo(&group_id)?;
-            if gruppo.creatore_id == mittente {
+            if gruppo.proprietario() == &mittente {
                 return Err(ErroreRelay::RichiestaNonValida);
             }
             if !gruppo.membri_verificati.contains_key(&mittente) {
                 return Err(ErroreRelay::GruppoNonDisponibile);
             }
         }
-        if let Some(archivio) = self.archivio.as_ref()
-            && archivio
+        let non_consegnati = if let Some(archivio) = self.archivio.as_ref() {
+            archivio
                 .rimuovi_membro_gruppo(&group_id, &mittente)
-                .is_err()
-        {
-            tracing::warn!(evento = "errore_archivio_abbandona_gruppo");
-            return Err(ErroreRelay::ServizioNonDisponibile);
-        }
+                .map_err(|_| ErroreRelay::ServizioNonDisponibile)?
+        } else {
+            vec![]
+        };
         let gruppo = self.gruppo_attivo_mut(&group_id)?;
         gruppo.sessioni_online.remove(&mittente);
         gruppo.membri_verificati.remove(&mittente);
+        gruppo.firme_membri.remove(&mittente);
         let mut altri_verificati: Vec<TacitusId> =
             gruppo.membri_verificati.keys().cloned().collect();
         altri_verificati.sort();
         let eventi_chiamata_uscita = self.rimuovi_identita_da_chiamata_gruppo(&group_id, &mittente);
         self.sincronizza_indice_gruppo_per_identita(&mittente, &group_id);
-        self.rimuovi_gruppo_se_inattivo(&group_id);
 
         let ora = self.ora_unix_corrente();
         let mut eventi = vec![EventoRelay::Consegna {
@@ -880,6 +926,14 @@ impl Relay {
             },
         }];
         eventi.extend(eventi_chiamata_uscita);
+        self.annulla_inviti_emittente(
+            &group_id,
+            &mittente,
+            &non_consegnati,
+            &mut eventi,
+            esito_coda,
+        );
+        self.rimuovi_gruppo_se_inattivo(&group_id);
         for attiva in self.tutte_sessioni_attive_identita(&mittente) {
             if attiva != *sessione {
                 eventi.push(EventoRelay::Consegna {

@@ -1,6 +1,7 @@
 import { createSlice, type PayloadAction } from '@reduxjs/toolkit';
 import type { GroupId } from '../../domain/gruppi';
 import type { OutboxItem } from '../../domain/persistenza';
+import { erroreMostrato } from './feedbackSlice';
 import type { TacitusId } from '../../domain/tacitusId';
 
 export const MAX_OUTBOX_ITEMS = 500;
@@ -15,6 +16,27 @@ const initialState: OutboxState = {
   items: [],
 };
 
+export const OUTBOX_FULL_MESSAGE =
+  'Troppi messaggi in attesa. Riprova dopo la riconnessione.';
+
+export const spazioInOutbox = (
+  outbox: OutboxState | undefined,
+  id: string,
+): boolean =>
+  !outbox ||
+  outbox.items.length < MAX_OUTBOX_ITEMS ||
+  outbox.items.some(item => item.id === id);
+
+export const verificaCapienzaOutbox = (
+  outbox: OutboxState | undefined,
+  id: string,
+  dispatch: (action: ReturnType<typeof erroreMostrato>) => unknown,
+): boolean => {
+  if (spazioInOutbox(outbox, id)) return true;
+  dispatch(erroreMostrato(OUTBOX_FULL_MESSAGE));
+  return false;
+};
+
 const outboxSlice = createSlice({
   name: 'outbox',
   initialState,
@@ -23,38 +45,22 @@ const outboxSlice = createSlice({
       state.items = payload.slice(-MAX_OUTBOX_ITEMS);
     },
     outboxAccodata: (state, { payload }: PayloadAction<OutboxItem>) => {
+      if (!spazioInOutbox(state, payload.id)) return;
       const filtered = state.items.filter(item => item.id !== payload.id);
       filtered.push(payload);
-      state.items =
-        filtered.length > MAX_OUTBOX_ITEMS
-          ? filtered.slice(filtered.length - MAX_OUTBOX_ITEMS)
-          : filtered;
+      state.items = filtered;
     },
     outboxRimossa: (state, { payload }: PayloadAction<string>) => {
       state.items = state.items.filter(item => item.id !== payload);
     },
     outboxContattoPulita: (state, { payload }: PayloadAction<TacitusId>) => {
       state.items = state.items.filter(
-        item =>
-          !(
-            (item.kind === 'contatto.messaggio' ||
-              item.kind === 'contatto.reazione' ||
-              item.kind === 'contatto.pin' ||
-              item.kind === 'contatto.vocale') &&
-            item.contattoId === payload
-          ),
+        item => !('contattoId' in item && item.contattoId === payload),
       );
     },
     outboxGruppoPulita: (state, { payload }: PayloadAction<GroupId>) => {
       state.items = state.items.filter(
-        item =>
-          !(
-            (item.kind === 'gruppo.messaggio' ||
-              item.kind === 'gruppo.reazione' ||
-              item.kind === 'gruppo.pin' ||
-              item.kind === 'gruppo.vocale') &&
-            item.groupId === payload
-          ),
+        item => !('groupId' in item && item.groupId === payload),
       );
     },
     outboxSvuotata: state => {

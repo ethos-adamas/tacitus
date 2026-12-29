@@ -66,6 +66,7 @@ const MiniCallBar = ({
       aria-label={`Chiamata attiva con ${titolo}`}>
       <button
         type="button"
+        data-private
         className="mini-call-return-trigger"
         aria-label={`Torna alla chiamata: ${titolo}`}
         onClick={onReturnToCall}>

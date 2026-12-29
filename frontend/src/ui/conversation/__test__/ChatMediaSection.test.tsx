@@ -4,6 +4,7 @@ import {
   render,
   screen,
   waitFor,
+  within,
 } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { parseTacitusId } from '../../../domain/tacitusId';
@@ -24,6 +25,64 @@ describe('ChatMediaSection', () => {
   afterEach(() => {
     cleanup();
     loadAlbum.mockReset();
+  });
+
+  it('separa foto, video, documenti, link e vocali e cerca per mese, mittente o nome', () => {
+    // Given
+    const jump = vi.fn();
+    const base = {
+      creatoIl: new Date(2026, 1, 1).getTime(),
+      direzione: 'ricevuto' as const,
+      mittenteNickname: 'Luca',
+    };
+    const messages = [
+      {
+        ...base,
+        id: 'a',
+        file: {
+          id: 'f',
+          name: 'rapporti.pdf',
+          mimeType: 'application/pdf',
+          size: 24,
+        },
+      },
+      { ...base, id: 'b', testo: 'Ecco https://example.org/riunione' },
+      {
+        ...base,
+        id: 'c',
+        file: { id: 'v', name: 'clip.mp4', mimeType: 'video/mp4', size: 45 },
+      },
+    ];
+    render(
+      <ChatMediaSection
+        scopeId={bobId}
+        messages={messages}
+        open
+        onJumpToMessage={jump}
+      />,
+    );
+    expect(screen.getByText('clip.mp4')).toBeDefined();
+    expect(screen.getByText(/febbraio 2026/i)).toBeDefined();
+    // When
+    fireEvent.click(screen.getByRole('button', { name: 'File' }));
+    expect(screen.getByText('rapporti.pdf')).toBeDefined();
+    expect(screen.queryByText('clip.mp4')).toBeNull();
+    fireEvent.change(screen.getByLabelText('Cerca nei media'), {
+      target: { value: 'no-match' },
+    });
+    expect(screen.queryByText('rapporti.pdf')).toBeNull();
+    fireEvent.change(screen.getByLabelText('Cerca nei media'), {
+      target: { value: 'luca' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'Link' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Mostra nella chat' }));
+    // Then
+    expect(jump).toHaveBeenCalledWith('b');
+    expect(screen.getByRole('link').getAttribute('href')).toBe(
+      'https://example.org/riunione',
+    );
+    expect(screen.getByRole('button', { name: 'Vocali' })).toBeDefined();
+    expect(loadAlbum).not.toHaveBeenCalled();
   });
 
   it('mostra lo stato vuoto senza caricare nulla quando non ci sono foto', () => {
@@ -211,5 +270,90 @@ describe('ChatMediaSection', () => {
     expect(filterSpy).not.toHaveBeenCalled();
     expect(container.querySelector('.chat-media-section')).toBeNull();
     expect(loadAlbum).not.toHaveBeenCalled();
+  });
+
+  it('mantiene aperta la foto scelta se nel frattempo arriva un album più recente', async () => {
+    // Given
+    const messages: MediaMessage[] = [
+      {
+        id: 'm1',
+        creatoIl: 1000,
+        direzione: 'ricevuto',
+        album: { id: 'originale', count: 2 },
+      },
+    ];
+    loadAlbum
+      .mockResolvedValueOnce(['prima', 'seconda'])
+      .mockResolvedValueOnce(['nuova']);
+    const { rerender } = render(
+      <ChatMediaSection scopeId={bobId} messages={messages} open />,
+    );
+    fireEvent.click(await screen.findByRole('button', { name: /Foto 2 di/ }));
+    const viewer = within(await screen.findByRole('dialog'));
+    expect(viewer.getByRole('img').getAttribute('src')).toBe('seconda');
+
+    // When
+    rerender(
+      <ChatMediaSection
+        scopeId={bobId}
+        messages={[
+          ...messages,
+          {
+            ...messages[0],
+            id: 'm2',
+            creatoIl: 2000,
+            album: { id: 'recente', count: 1 },
+          },
+        ]}
+        open
+      />,
+    );
+
+    // Then
+    expect(await viewer.findByText('3 / 3')).toBeDefined();
+    expect(viewer.getByRole('img').getAttribute('src')).toBe('seconda');
+    expect(
+      viewer
+        .getByRole('link', { name: 'Scarica foto' })
+        .getAttribute('download'),
+    ).toBe('foto-originale-2.webp');
+    expect(loadAlbum).toHaveBeenCalledTimes(2);
+  });
+
+  it('chiude il visualizzatore e rilascia le foto uscite dal batch anche senza cambiare pagina', async () => {
+    // Given
+    const messages: MediaMessage[] = Array.from({ length: 13 }, (_, i) => ({
+      id: `m${i}`,
+      creatoIl: i + 1,
+      direzione: 'ricevuto',
+      album: { id: `album-${i}`, count: 1 },
+    }));
+    loadAlbum.mockImplementation(
+      async (_identity: unknown, _scope: unknown, id: string) => [id],
+    );
+    const page = (list: MediaMessage[]) => (
+      <ChatMediaSection scopeId={bobId} messages={list} open />
+    );
+    const original = messages.slice(0, 12);
+    const { rerender } = render(page(original));
+    const thumbs = await screen.findAllByRole('img');
+    fireEvent.click(thumbs[11]);
+    expect(await screen.findByRole('dialog')).toBeDefined();
+
+    // When
+    rerender(page(messages));
+    await waitFor(() =>
+      expect(document.querySelector('img[src="album-12"]')).not.toBeNull(),
+    );
+    expect(screen.queryByRole('dialog')).toBeNull();
+    rerender(page(original));
+
+    // Then
+    await waitFor(() =>
+      expect(document.querySelector('img[src="album-0"]')).not.toBeNull(),
+    );
+    expect(loadAlbum).toHaveBeenCalledTimes(14);
+    expect(loadAlbum.mock.calls.at(-1)?.[2]).toBe('album-0');
+    expect(screen.queryByRole('dialog')).toBeNull();
   });
 });

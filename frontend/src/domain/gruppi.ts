@@ -1,14 +1,15 @@
+import { isChatSilenziata, type MuteChat } from './preferenze';
 import { unisciMessaggiFissati } from './conversazioni';
 import {
   parseMessaggio,
   unisciMessaggiCronologici,
-  type AllegatoFile,
-  type ContattoCondiviso,
+  type Messaggio,
   type MessaggioFissato,
-  type MessaggioVocale,
   type RiferimentoRisposta,
 } from './messaggi';
+import type { RuoliGruppo } from './ruoliGruppo';
 import { parseTacitusId, type TacitusId } from './tacitusId';
+import { parseSondaggioSalvato } from './sondaggi';
 
 declare const groupIdBrand: unique symbol;
 
@@ -23,11 +24,12 @@ export const MAX_GROUP_REVOCATIONS = 256;
 export const MAX_GROUP_REVOCATIONS_PER_FRAME = 16;
 export const MAX_GROUP_MENTIONS = MAX_GROUP_MEMBERS;
 
-export type MuteGruppo = number | 'sempre';
+export type MuteGruppo = MuteChat;
 
 export type StatoGruppo = 'attivo' | 'rimosso' | 'eliminato';
 
 export type CertificatoMembroGruppo = {
+  fondatoreId?: TacitusId;
   creatoreNickname: string;
   creatoreIdentityNickname?: string;
   creatorePublicKey: string;
@@ -47,6 +49,8 @@ export type MembroStatoGruppo = MembroGruppo & {
 };
 
 export type InvitoGruppoRicevuto = {
+  fondatoreId?: TacitusId;
+  ruoli?: RuoliGruppo;
   groupId: GroupId;
   nome: string;
   creatoreId: TacitusId;
@@ -65,28 +69,20 @@ export type InvitoGruppoInviato = {
 };
 
 export type RevocaGruppo = {
+  firmatarioId?: TacitusId;
   targetId: TacitusId;
   epoca: number;
   firma: string;
 };
 
-export type MessaggioGruppo = {
-  id: string;
+export type MessaggioGruppo = Messaggio & {
   mittenteId: TacitusId;
   mittenteNickname: string;
-  direzione: 'ricevuto' | 'inviato';
-  testo: string;
-  creatoIl: number;
-  album?: { id: string; count: number };
-  file?: AllegatoFile;
-  contattoCondiviso?: ContattoCondiviso;
-  vocale?: MessaggioVocale;
-  rispostaA?: RiferimentoRisposta;
-  reazioni?: Record<TacitusId, string>;
   menzioni?: TacitusId[];
 };
 
 export type Gruppo = {
+  ruoli?: RuoliGruppo;
   groupId: GroupId;
   nome: string;
   creatoreId: TacitusId;
@@ -99,6 +95,7 @@ export type Gruppo = {
   messaggi: MessaggioGruppo[];
   bozza: string;
   nonLetti: number;
+  reazioniNelContatore?: number;
   rispostaInCorso?: RiferimentoRisposta;
   reazioniNonLette?: string[];
   messaggiFissati?: MessaggioFissato[];
@@ -151,6 +148,18 @@ export const parseMessaggioGruppo = (
   const base = parseMessaggio(value);
   if (!base) return undefined;
   const item = value as Record<string, unknown>;
+  if (item.sondaggio !== undefined) {
+    const poll = parseSondaggioSalvato(base.testo, item.sondaggio);
+    if (
+      !poll ||
+      base.file ||
+      base.album ||
+      base.vocale ||
+      base.contattoCondiviso
+    )
+      return undefined;
+    base.sondaggio = poll;
+  }
   if (
     typeof item.mittenteId !== 'string' ||
     typeof item.mittenteNickname !== 'string' ||
@@ -197,10 +206,7 @@ export const isGruppoSilenziato = (
   gruppo: Pick<Gruppo, 'silenziatoFinoA'>,
   oraMs = Date.now(),
 ): boolean => {
-  const mute = gruppo.silenziatoFinoA;
-  if (mute === undefined) return false;
-  if (mute === 'sempre') return true;
-  return mute > oraMs;
+  return isChatSilenziata(gruppo.silenziatoFinoA, oraMs);
 };
 
 const MENTION_TOKEN_PATTERN = /(?:^|[\s([{"'`])@([a-zA-Z0-9._-]{1,24})\b/g;
@@ -405,6 +411,7 @@ export const riconciliaGruppoSincronizzato = (
     }
     if (payload.certificatoMembro) {
       if (hasValidGroupCertificate(payload.certificatoMembro)) {
+        gruppo.creatoreId = payload.creatoreId;
         gruppo.certificatoMembro = payload.certificatoMembro;
       } else if (gruppo.stato !== 'attivo') {
         gruppo.certificatoMembro = canonicalArchivedCertificate(

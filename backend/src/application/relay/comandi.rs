@@ -3,7 +3,9 @@ use crate::domain::{
     dispositivi::{
         CertificatoDispositivo, DeviceId, PasskeyIdentita, RevocaDispositivo, TipoSyncDispositivo,
     },
-    gruppi::{GroupId, NomeGruppo, RevocaGruppo, TipoPayloadPairwiseGruppo},
+    gruppi::{
+        GroupId, ModificaRuoloVerificata, NomeGruppo, RevocaGruppo, TipoPayloadPairwiseGruppo,
+    },
     identita::{Nickname, TacitusId},
     relay::{CorpoCifrato, RichiestaId, TipoPayload},
     relazioni::{RicevutaRiconnessione, RispostaRichiestaContatto},
@@ -117,6 +119,11 @@ pub enum ComandoRelay {
         richiesta: RichiestaId,
         group_id: GroupId,
         accettato: bool,
+    },
+    AggiornaRuoloGruppo {
+        sessione: SessionId,
+        richiesta: RichiestaId,
+        modifica: ModificaRuoloVerificata,
     },
     RimuoviMembroGruppo {
         sessione: SessionId,

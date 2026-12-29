@@ -1,7 +1,7 @@
 {
   "name": "tacitus-frontend",
   "private": true,
-  "version": "5.2.3",
+  "version": "5.3.0",
   "type": "module",
   "scripts": {
     "predev": "npm run protocol:build",
@@ -29,8 +29,11 @@
     "@reduxjs/toolkit": "^2.12.0",
     "emoji-picker-element": "^1.30.2",
     "emoji-picker-element-data": "^1.8.0",
+    "fflate": "0.8.4",
+    "gifenc": "1.0.3",
     "jsqr": "1.4.0",
     "lucide-react": "1.94.0",
+    "pdfjs-dist": "6.5.438",
     "radix-ui": "1.9.0",
     "react": "^19.2.7",
     "react-dom": "^19.2.7",

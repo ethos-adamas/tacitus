@@ -1,3 +1,4 @@
+import { isChatSilenziata } from '../../domain/preferenze';
 import { useEffect, useRef } from 'react';
 import { chiaveChatContatto, chiaveChatGruppo } from '../../domain/elencoChat';
 import { conversazioneSelezionata } from '../store/conversazioniSlice';
@@ -55,7 +56,13 @@ const trovaChatNonLettaPiuRecente = (
     | undefined;
 
   for (const conversazione of Object.values(state.conversazioni.perContatto)) {
-    if (conversazione.nonLetti <= 0) continue;
+    if (
+      conversazione.nonLetti <= 0 ||
+      isChatSilenziata(
+        state.preferenzeChat?.silenziaContatti[conversazione.tacitusId],
+      )
+    )
+      continue;
     const timestamp = conversazione.messaggi.at(-1)?.creatoIl ?? 0;
     const isArchived = archivedKeys.has(
       chiaveChatContatto(conversazione.tacitusId),

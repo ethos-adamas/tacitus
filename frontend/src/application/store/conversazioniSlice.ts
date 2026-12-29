@@ -1,3 +1,4 @@
+import { primoNonLetto } from '../../domain/cronologia';
 import { createSlice, type PayloadAction } from '@reduxjs/toolkit';
 import {
   applicaMessaggioFissato,
@@ -8,12 +9,14 @@ import {
 import {
   accodaReazioneNonLetta,
   applicaReazione,
+  isTextMessage,
   rimuoviReazioneNonLetta,
   type Messaggio,
   type MessaggioFissato,
   type RiferimentoRisposta,
 } from '../../domain/messaggi';
 import { unisciMessaggiCronologici } from '../../domain/mergeIdentita';
+import { messaggioAggiornato } from './modifiche';
 import type { TacitusId } from '../../domain/tacitusId';
 import {
   contattiSincronizzatiUniti,
@@ -21,6 +24,7 @@ import {
 } from './relazioniSlice';
 import {
   contattoAssociato,
+  vocaleAscoltato,
   contattoBloccato,
   contattoRimosso,
   gruppoSelezionato,
@@ -30,10 +34,12 @@ import {
   messaggioNonInviato,
   messaggioRicevuto,
   reazioneApplicata,
+  cronologieLocaliEliminate,
 } from './eventi';
 
 export type ConversazioniState = {
   perContatto: Record<TacitusId, Conversazione>;
+  primoNonLettoId?: string;
   idConversazioneAttiva?: TacitusId;
 };
 
@@ -63,8 +69,16 @@ const conversazioniSlice = createSlice({
       { payload }: PayloadAction<TacitusId | undefined>,
     ) => {
       if (payload && !state.perContatto[payload]) return;
+      if (payload !== state.idConversazioneAttiva) {
+        state.primoNonLettoId = payload
+          ? primoNonLetto(state.perContatto[payload])
+          : undefined;
+      }
       state.idConversazioneAttiva = payload;
-      if (payload) state.perContatto[payload].nonLetti = 0;
+      if (payload) {
+        state.perContatto[payload].nonLetti = 0;
+        delete state.perContatto[payload].reazioniNelContatore;
+      }
     },
     bozzaAggiornata: (
       state,
@@ -181,7 +195,11 @@ const conversazioniSlice = createSlice({
       const ricevutiDopo = conversazione.messaggi.filter(
         m => m.direzione === 'ricevuto' && m.creatoIl > payload.lettoFinoA,
       ).length;
-      conversazione.nonLetti = Math.min(conversazione.nonLetti, ricevutiDopo);
+      conversazione.nonLetti = Math.min(
+        conversazione.nonLetti - (conversazione.reazioniNelContatore ?? 0),
+        ricevutiDopo,
+      );
+      delete conversazione.reazioniNelContatore;
       if (conversazione.nonLetti === 0) {
         delete conversazione.reazioniNonLette;
       }
@@ -189,6 +207,33 @@ const conversazioniSlice = createSlice({
   },
   extraReducers: builder => {
     builder
+      .addCase(cronologieLocaliEliminate, (state, { payload }) => {
+        for (const id of payload.contatti) {
+          if (!state.perContatto[id]) continue;
+          state.perContatto[id] = creaConversazione(id);
+          if (state.idConversazioneAttiva === id) {
+            delete state.idConversazioneAttiva;
+            delete state.primoNonLettoId;
+          }
+        }
+      })
+      .addCase(vocaleAscoltato, (state, { payload }) => {
+        if (payload.group) return;
+        const message = state.perContatto[
+          payload.scopeId as TacitusId
+        ]?.messaggi.find(item => item.id === payload.messageId);
+        if (
+          message?.direzione === 'ricevuto' &&
+          message.vocale?.blobId === payload.blobId
+        )
+          message.vocaleAscoltato = true;
+      })
+      .addCase(messaggioAggiornato, (state, { payload: { index, op } }) => {
+        if (op.kind !== 'messaggio.contatto') return;
+        const chat = state.perContatto[op.contattoId];
+        if (chat?.messaggi[index]?.id === op.messaggio.id)
+          chat.messaggi[index] = op.messaggio;
+      })
       .addCase(contattoAssociato, (state, { payload }) => {
         state.perContatto[payload.tacitusId] ??= creaConversazione(
           payload.tacitusId,
@@ -243,11 +288,7 @@ const conversazioniSlice = createSlice({
         ) {
           conversazione.messaggi.push(payload.messaggio);
         }
-        if (
-          !payload.messaggio.album &&
-          !payload.messaggio.file &&
-          !payload.messaggio.vocale
-        ) {
+        if (!payload.conservaBozza && isTextMessage(payload.messaggio)) {
           conversazione.bozza = '';
           delete conversazione.rispostaInCorso;
         }
@@ -294,6 +335,8 @@ const conversazioniSlice = createSlice({
         const attiva = state.idConversazioneAttiva === payload.tacitusId;
         if (!attiva) {
           conversazione.nonLetti += 1;
+          conversazione.reazioniNelContatore =
+            (conversazione.reazioniNelContatore ?? 0) + 1;
         }
         if (!(attiva && payload.vistaInTempoReale)) {
           accodaReazioneNonLetta(conversazione, payload.targetMessageId);

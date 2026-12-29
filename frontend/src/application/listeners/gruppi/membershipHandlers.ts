@@ -1,4 +1,11 @@
 import { isAnyOf, type UnknownAction } from '@reduxjs/toolkit';
+import {
+  proprietarioGruppo,
+  puoGestireMembri,
+  puoRimuovereMembro,
+  type RuoliGruppo,
+} from '../../../domain/ruoliGruppo';
+import { verificaCambiRuolo } from '../../../infrastructure/protocol/ruoliGruppo';
 import type { GroupId, RevocaGruppo } from '../../../domain/gruppi';
 import type { TacitusId } from '../../../domain/tacitusId';
 import { fromBase64Url } from '../../../infrastructure/encoding/base64Url';
@@ -25,12 +32,16 @@ import {
   invitoGruppoAccettatoRicevuto,
   invitoGruppoDaVerificare,
   invitoGruppoRicevuto,
+  membroGruppoOfflineRicevuto,
   membroGruppoOnlineRicevuto,
   membroGruppoRimosso,
   membroGruppoRimossoDaVerificare,
   membroGruppoUscitoRicevuto,
   relayConnesso,
   relayDisconnesso,
+  statoApplicazioneBloccato,
+  ruoliGruppoApplicati,
+  ruoliGruppoRicevuti,
   revocheGruppoApplicate,
   revocheGruppoSincronizzateRicevute,
   statoCrittograficoAggiornato,
@@ -53,6 +64,7 @@ import { flushGroupOutbox } from './outboxCoordinator';
 import type { GruppiListenerContext, SyncToken } from './shared';
 
 const isMembershipChangeEvent = isAnyOf(
+  membroGruppoOfflineRicevuto,
   membroGruppoOnlineRicevuto,
   membroGruppoUscitoRicevuto,
   invitoGruppoAccettatoRicevuto,
@@ -182,6 +194,68 @@ const syncGroupSessions = (
   }
 };
 
+const verificaRevoche = (
+  groupId: GroupId,
+  revoche: RevocaGruppo[],
+  fondatoreId: TacitusId,
+  cert: {
+    creatoreNickname: string;
+    creatoreIdentityNickname?: string;
+    creatorePublicKey: string;
+  },
+  ruoli?: RuoliGruppo,
+): RevocaGruppo[] | undefined => {
+  // A historical signature remains valid after its issuer is demoted. Live events
+  // are separately checked against current permissions before they can evict a member.
+  const founder = ruoli?.documenti[fondatoreId];
+  try {
+    return withVerifiedCreatorIdentity(
+      fondatoreId,
+      founder?.nickname ??
+        cert.creatoreIdentityNickname ??
+        cert.creatoreNickname,
+      fromBase64Url(founder?.publicKey ?? cert.creatorePublicKey),
+      verifier => {
+        const valid: RevocaGruppo[] = [];
+        for (const rev of revoche) {
+          try {
+            const signature = fromBase64Url(rev.firma);
+            if (rev.firmatarioId) {
+              const doc = ruoli?.documenti[rev.firmatarioId];
+              if (
+                !doc ||
+                !verifyGroupRevocationCertificate({
+                  groupId,
+                  creatorId: doc.id,
+                  creatorNickname: doc.nickname,
+                  creatorPublicKey: fromBase64Url(doc.publicKey),
+                  revokedMemberId: rev.targetId,
+                  epoch: rev.epoca,
+                  signature,
+                })
+              )
+                return;
+            } else {
+              verifier.verifyRevoke(
+                groupId,
+                rev.targetId,
+                rev.epoca,
+                signature,
+              );
+            }
+            valid.push(rev);
+          } catch {
+            if (ruoli) return;
+          }
+        }
+        return valid;
+      },
+    );
+  } catch {
+    return;
+  }
+};
+
 const joinActiveGroupOnRelay = (
   ctx: GruppiListenerContext,
   gruppo: NonNullable<RootState['gruppi']['perGruppo'][GroupId]>,
@@ -202,11 +276,16 @@ const joinActiveGroupOnRelay = (
       creatorPublicKey: gruppo.certificatoMembro.creatorePublicKey,
       memberEpoch: gruppo.certificatoMembro.epoca,
       memberSignature: gruppo.certificatoMembro.firma,
-      revocations: Object.values(gruppo.revoche).map(rev => ({
-        targetId: rev.targetId,
-        epoch: rev.epoca,
-        revocationSignature: rev.firma,
-      })),
+      revocations:
+        gruppo.ruoli || gruppo.certificatoMembro.fondatoreId
+          ? []
+          : Object.values(gruppo.revoche)
+              .filter(rev => !rev.firmatarioId)
+              .map(rev => ({
+                targetId: rev.targetId,
+                epoch: rev.epoca,
+                revocationSignature: rev.firma,
+              })),
     });
     return true;
   } catch {
@@ -239,7 +318,8 @@ export const registerGroupMembershipListeners = (
     ctx.pendingReconnectFrames.delete(groupId);
 
     const ownId = ctx.ownIdFromState(nextState);
-    if (wasPendingReconnect && gruppo.creatoreId === ownId) {
+    if (wasPendingReconnect && puoGestireMembri(gruppo, ownId)) {
+      const emittente = gruppo.ruoli?.documenti[ownId];
       const blocchi = nextState.relazioni?.blocchi ?? {};
       for (const invito of Object.values(gruppo.invitatiInAttesa)) {
         if (blocchi[invito.tacitusId]) continue;
@@ -248,14 +328,14 @@ export const registerGroupMembershipListeners = (
             groupId: gruppo.groupId,
             groupName: gruppo.nome,
             targetId: invito.tacitusId,
-            creatorNickname: gruppo.certificatoMembro.creatoreNickname,
-            ...(gruppo.certificatoMembro.creatoreIdentityNickname
-              ? {
-                  creatorIdentityNickname:
-                    gruppo.certificatoMembro.creatoreIdentityNickname,
-                }
-              : {}),
-            creatorPublicKey: gruppo.certificatoMembro.creatorePublicKey,
+            creatorNickname:
+              emittente?.nickname ?? gruppo.certificatoMembro.creatoreNickname,
+            creatorIdentityNickname:
+              emittente?.nickname ??
+              gruppo.certificatoMembro.creatoreIdentityNickname,
+            creatorPublicKey:
+              emittente?.publicKey ??
+              gruppo.certificatoMembro.creatorePublicKey,
             memberEpoch: invito.epoca,
             memberSignature: invito.firma,
           });
@@ -356,7 +436,12 @@ export const registerGroupMembershipListeners = (
   });
 
   startListening({
-    matcher: isAnyOf(relayDisconnesso, identitaLocaleAssente, gruppiCaricati),
+    matcher: isAnyOf(
+      relayDisconnesso,
+      statoApplicazioneBloccato,
+      identitaLocaleAssente,
+      gruppiCaricati,
+    ),
     effect: () => {
       ctx.setDrainingOfflineQueue(false);
       pendingRevocationSync.clear();
@@ -377,9 +462,20 @@ export const registerGroupMembershipListeners = (
       const state = getState() as RootState;
       const ownId = ctx.ownIdFromState(state);
       if (payload.creatoreId === ownId) return;
+      if (
+        payload.fondatoreId &&
+        state.relazioni?.blocchi?.[payload.fondatoreId]
+      )
+        return;
       if (state.relazioni?.blocchi?.[payload.creatoreId]) return;
       const existing = state.gruppi.perGruppo[payload.groupId];
       if (existing?.stato === 'eliminato') return;
+      if (
+        existing &&
+        (existing.certificatoMembro.fondatoreId ?? existing.creatoreId) !==
+          (payload.fondatoreId ?? payload.creatoreId)
+      )
+        return;
       if (existing && existing.certificatoMembro.epoca >= payload.epoca) {
         return;
       }
@@ -409,6 +505,32 @@ export const registerGroupMembershipListeners = (
   });
 
   startListening({
+    actionCreator: ruoliGruppoRicevuti,
+    effect: ({ payload: { groupId, cambi } }, { dispatch, getState }) => {
+      const state = (getState() as RootState).gruppi;
+      const invito = state.invitiInAccettazione[groupId];
+      const gruppo = state.perGruppo[groupId];
+      if (!invito && gruppo?.stato !== 'attivo') return;
+      const fondatoreId = invito
+        ? (invito.fondatoreId ?? invito.creatoreId)
+        : (gruppo.certificatoMembro.fondatoreId ?? gruppo.creatoreId);
+      const precedenti = invito?.ruoli ?? gruppo?.ruoli;
+      const ruoli = verificaCambiRuolo(groupId, fondatoreId, precedenti, cambi);
+      if (!ruoli || ruoli === precedenti) return;
+      // Anche se il ruolo viene assegnato di nuovo nella stessa pagina,
+      // gli inviti emessi prima della revoca non devono essere ritrasmessi.
+      const ownId = ctx.ownIdFromState(getState() as RootState);
+      const annullaInviti = cambi.some(
+        cambio =>
+          cambio.revisione > (precedenti?.revisione ?? 0) &&
+          ((cambio.azione === 'demote' && cambio.destinatario.id === ownId) ||
+            (cambio.azione === 'transfer' && cambio.proprietario.id === ownId)),
+      );
+      dispatch(ruoliGruppoApplicati({ groupId, ruoli, annullaInviti }));
+    },
+  });
+
+  startListening({
     actionCreator: statoGruppoRicevuto,
     effect: ({ payload }, { dispatch, getState }) => {
       const state = getState() as RootState;
@@ -424,6 +546,8 @@ export const registerGroupMembershipListeners = (
         return;
       }
 
+      const ruoli = pendingInvite?.ruoli ?? existing?.ruoli;
+      if ((payload.revisioneRuoli ?? 0) !== (ruoli?.revisione ?? 0)) return;
       const expectedCreatorId = pendingInvite
         ? pendingInvite.creatoreId
         : existing!.creatoreId;
@@ -437,6 +561,7 @@ export const registerGroupMembershipListeners = (
 
       const cert = pendingInvite
         ? {
+            fondatoreId: pendingInvite.fondatoreId,
             creatoreNickname: pendingInvite.creatoreNickname,
             creatoreIdentityNickname: pendingInvite.creatoreIdentityNickname,
             creatorePublicKey: pendingInvite.creatorePublicKey,
@@ -444,33 +569,14 @@ export const registerGroupMembershipListeners = (
           }
         : existing!.certificatoMembro;
 
-      let creatorPublicKeyBytes: Uint8Array;
-      try {
-        creatorPublicKeyBytes = fromBase64Url(cert.creatorePublicKey);
-      } catch {
-        return;
-      }
-      const verifiedRevocations = withVerifiedCreatorIdentity(
-        expectedCreatorId,
-        cert.creatoreIdentityNickname ?? cert.creatoreNickname,
-        creatorPublicKeyBytes,
-        verifier => {
-          const valid: RevocaGruppo[] = [];
-          for (const rev of payload.revoche) {
-            try {
-              verifier.verifyRevoke(
-                payload.groupId,
-                rev.targetId,
-                rev.epoca,
-                fromBase64Url(rev.firma),
-              );
-              valid.push(rev);
-            } catch {
-              continue;
-            }
-          }
-          return valid;
-        },
+      const fondatoreId = cert.fondatoreId ?? expectedCreatorId;
+      if (cert.fondatoreId && !ruoli?.documenti[expectedCreatorId]) return;
+      const verifiedRevocations = verificaRevoche(
+        payload.groupId,
+        payload.revoche,
+        fondatoreId,
+        cert,
+        ruoli,
       );
       if (verifiedRevocations === undefined) return;
 
@@ -551,36 +657,12 @@ export const registerGroupMembershipListeners = (
       const gruppo = state.gruppi.perGruppo[payload.groupId];
       if (!gruppo || gruppo.stato !== 'attivo') return;
 
-      let creatorPublicKeyBytes: Uint8Array;
-      try {
-        creatorPublicKeyBytes = fromBase64Url(
-          gruppo.certificatoMembro.creatorePublicKey,
-        );
-      } catch {
-        return;
-      }
-      const verifiedRevocations = withVerifiedCreatorIdentity(
-        gruppo.creatoreId,
-        gruppo.certificatoMembro.creatoreIdentityNickname ??
-          gruppo.certificatoMembro.creatoreNickname,
-        creatorPublicKeyBytes,
-        verifier => {
-          const valid: RevocaGruppo[] = [];
-          for (const rev of payload.revoche) {
-            try {
-              verifier.verifyRevoke(
-                payload.groupId,
-                rev.targetId,
-                rev.epoca,
-                fromBase64Url(rev.firma),
-              );
-              valid.push(rev);
-            } catch {
-              continue;
-            }
-          }
-          return valid;
-        },
+      const verifiedRevocations = verificaRevoche(
+        payload.groupId,
+        payload.revoche,
+        gruppo.certificatoMembro.fondatoreId ?? gruppo.creatoreId,
+        gruppo.certificatoMembro,
+        gruppo.ruoli,
       );
       if (verifiedRevocations === undefined) return;
 
@@ -744,16 +826,23 @@ export const registerGroupMembershipListeners = (
       const gruppo = state.gruppi.perGruppo[payload.groupId];
       if (!gruppo) return;
 
+      const firmatario =
+        payload.firmatarioId ??
+        gruppo.certificatoMembro.fondatoreId ??
+        gruppo.creatoreId;
+      if (!puoRimuovereMembro(gruppo, firmatario, payload.targetId)) return;
+      const doc = gruppo.ruoli?.documenti[firmatario];
       let valid = false;
       try {
         valid = verifyGroupRevocationCertificate({
           groupId: payload.groupId,
-          creatorId: gruppo.creatoreId,
+          creatorId: firmatario,
           creatorNickname:
+            doc?.nickname ??
             gruppo.certificatoMembro.creatoreIdentityNickname ??
             gruppo.certificatoMembro.creatoreNickname,
           creatorPublicKey: fromBase64Url(
-            gruppo.certificatoMembro.creatorePublicKey,
+            doc?.publicKey ?? gruppo.certificatoMembro.creatorePublicKey,
           ),
           revokedMemberId: payload.targetId,
           epoch: payload.epoca,
@@ -804,16 +893,19 @@ export const registerGroupMembershipListeners = (
       const gruppo = state.gruppi.perGruppo[payload.groupId];
       if (!gruppo) return;
 
+      const proprietarioId = proprietarioGruppo(gruppo);
+      const doc = gruppo.ruoli?.documenti[proprietarioId];
       let valid = false;
       try {
         valid = verifyGroupDissolveCertificate({
           groupId: payload.groupId,
-          creatorId: gruppo.creatoreId,
+          creatorId: proprietarioId,
           creatorNickname:
+            doc?.nickname ??
             gruppo.certificatoMembro.creatoreIdentityNickname ??
             gruppo.certificatoMembro.creatoreNickname,
           creatorPublicKey: fromBase64Url(
-            gruppo.certificatoMembro.creatorePublicKey,
+            doc?.publicKey ?? gruppo.certificatoMembro.creatorePublicKey,
           ),
           signature: fromBase64Url(payload.firma),
         });

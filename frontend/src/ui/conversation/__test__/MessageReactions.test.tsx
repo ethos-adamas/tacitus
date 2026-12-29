@@ -87,6 +87,7 @@ describe('MessageReactions', () => {
     const removeButton = screen.getByRole('button', {
       name: 'Rimuovi la tua reazione',
     });
+    expect(screen.getByText('Marco').hasAttribute('data-private')).toBe(true);
     fireEvent.click(removeButton);
 
     // Then: chiama onToggle e chiude il popover

@@ -23,6 +23,7 @@ impl From<EventoSessione> for FrameServer {
             | EventoSessione::PayloadRicevuto { .. }
             | EventoSessione::NicknameContattoAggiornato { .. }) => contatti::da_evento(e),
             e @ (EventoSessione::StatoGruppo { .. }
+            | EventoSessione::RuoliGruppoAggiornati { .. }
             | EventoSessione::RevocheGruppoSincronizzate { .. }
             | EventoSessione::MembroGruppoOnline { .. }
             | EventoSessione::MembroGruppoOffline { .. }

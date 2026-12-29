@@ -1,5 +1,12 @@
 import type { GroupId } from '../../domain/gruppi';
 import {
+  type AttachmentInbox,
+  annullaAllegato,
+  inviaAllegato,
+  rispondiAllegato,
+  usaAllegatiAsincroni,
+} from '../transfers/allegati';
+import {
   MAX_FILE_BYTES,
   MAX_GROUP_FILE_BYTES,
   type AllegatoFile,
@@ -410,27 +417,38 @@ export const rispondiFileContatto = (
   peer: TacitusId,
   accepted: boolean,
 ): void => {
-  directFileController.respond(peer, accepted);
+  if (!rispondiAllegato(peer, true, accepted))
+    directFileController.respond(peer, accepted);
 };
 
 export const rifiutaFileContatto = (peer: TacitusId): void => {
-  directFileController.rejectAndBlock(peer);
+  if (!rispondiAllegato(peer, true, false))
+    directFileController.rejectAndBlock(peer);
 };
 
 export const inviaFileContatto = (
   peer: TacitusId,
   rawFile: File,
-): Promise<boolean> => directFileController.send(peer, rawFile);
+  caption?: string,
+): Promise<boolean> =>
+  usaAllegatiAsincroni(peer, caption, rawFile.size)
+    ? inviaAllegato({ scope: 'contatto', scopeId: peer }, rawFile, caption)
+    : directFileController.send(peer, rawFile);
 
 export const riceviFrameFileContatto = (
   peer: TacitusId,
   content: string,
-): Promise<boolean> => directFileController.receive(peer, content);
+  inbox?: AttachmentInbox,
+): Promise<boolean> => directFileController.receive(peer, content, inbox);
 
 export const inviaFileGruppo = (
   groupId: GroupId,
   rawFile: File,
-): Promise<boolean> => groupFileController.send(groupId, rawFile);
+  caption?: string,
+): Promise<boolean> =>
+  usaAllegatiAsincroni()
+    ? inviaAllegato({ scope: 'gruppo', scopeId: groupId }, rawFile, caption)
+    : groupFileController.send(groupId, rawFile);
 
 export const riceviFrameFileGruppo = (
   groupId: GroupId,
@@ -465,6 +483,7 @@ export const annullaFile = (scopeId?: TacitusId | GroupId): void => {
     return;
   }
   directFileController.cancel(scopeId as TacitusId);
+  annullaAllegato(scopeId);
   groupFileController.cancel(scopeId as GroupId);
   groupFileController.cancel(undefined, scopeId as TacitusId);
 };

@@ -1,0 +1,37 @@
+.contact .chat-preview {
+  display: flex;
+  align-items: center;
+}
+
+.chat-preview::before,
+.chat-preview time {
+  flex-shrink: 0;
+}
+
+.chat-preview span {
+  flex: 1;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.chat-preview time {
+  margin-inline-start: 6px;
+  font-variant-numeric: tabular-nums;
+}
+
+.chat-selection {
+  position: sticky;
+  inset-block-start: 0;
+  background: var(--surface);
+  z-index: 3;
+}
+
+.contact[aria-pressed='true'] {
+  outline: 2px solid var(--action);
+  outline-offset: -2px;
+}
+
+.contact[aria-pressed='true'] .avatar {
+  background: var(--action);
+  color: var(--on-action);
+}

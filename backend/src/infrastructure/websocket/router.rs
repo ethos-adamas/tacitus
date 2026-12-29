@@ -10,7 +10,7 @@ use axum::{
 use serde_json::json;
 
 use crate::{
-    domain::relay::{MAX_SYNC_BLOB_BYTES, MAX_VOICE_BLOB_BYTES},
+    domain::relay::{MAX_ATTACHMENT_BLOCK_BYTES, MAX_SYNC_BLOB_BYTES, MAX_VOICE_BLOB_BYTES},
     infrastructure::{
         actors::RelayHandle,
         configurazione::Configurazione,
@@ -22,7 +22,10 @@ use crate::{
 
 use super::{
     connessione::{ContestoAuthConnessione, gestisci_connessione},
-    media::{LimitiUploadMedia, carica_sync, carica_voce, scarica_sync, scarica_voce},
+    media::{
+        LimitiUploadMedia, carica_blocco, carica_sync, carica_voce, scarica_blocco, scarica_sync,
+        scarica_voce,
+    },
 };
 
 #[derive(Clone)]
@@ -54,9 +57,14 @@ pub fn crea_router_con_metriche(
     };
     let voice_upload_limit = DefaultBodyLimit::max(MAX_VOICE_BLOB_BYTES + 1024);
     let sync_upload_limit = DefaultBodyLimit::max(MAX_SYNC_BLOB_BYTES + 1024);
+    let allegati = get(scarica_blocco)
+        .put(carica_blocco)
+        .layer(DefaultBodyLimit::max(MAX_ATTACHMENT_BLOCK_BYTES));
     Router::new()
         .route("/health", get(health))
         .route("/ws", any(websocket))
+        .route("/ws/media/attachment/{digest}", allegati.clone())
+        .route("/api/v5/media/attachment/{digest}", allegati)
         .route(
             "/ws/media/voice",
             post(carica_voce).layer(voice_upload_limit),

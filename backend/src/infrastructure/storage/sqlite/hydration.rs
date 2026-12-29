@@ -299,12 +299,59 @@ fn carica_gruppi_tx(
                         nome,
                         creatore_id,
                         creatore_identity_nickname: creator_id_nick,
+                        ruoli: Vec::new(),
                         membri: Vec::new(),
                         inviti: Vec::new(),
                         revoche: Vec::new(),
                     },
                 );
             }
+        }
+    }
+
+    {
+        use crate::domain::gruppi::{CambioRuolo, ModificaRuolo};
+        let mut stmt=tx.prepare(
+            "SELECT group_id, revision, owner_id, owner_identity_nickname, owner_public_key,
+                    target_id, target_identity_nickname, target_public_key, action, member_epoch, signature
+             FROM group_role_changes ORDER BY group_id, revision"
+        )?;
+        let mut rows = stmt.query([])?;
+        while let Some(row) = rows.next()? {
+            let gid: GroupId = row
+                .get::<_, String>(0)?
+                .parse()
+                .map_err(|_| ErroreStorage::InvalidData)?;
+            let gruppo = gruppi.get_mut(&gid).ok_or(ErroreStorage::InvalidData)?;
+            let cambio = CambioRuolo {
+                proprietario: row
+                    .get::<_, String>(2)?
+                    .parse()
+                    .map_err(|_| ErroreStorage::InvalidData)?,
+                nickname_proprietario: row.get(3)?,
+                chiave_proprietario: row.get(4)?,
+                nickname_destinatario: row.get(6)?,
+                chiave_destinatario: row.get(7)?,
+                modifica: ModificaRuolo {
+                    revisione: usize::try_from(row.get::<_, i64>(1)?)
+                        .map_err(|_| ErroreStorage::InvalidData)?,
+                    destinatario: row
+                        .get::<_, String>(5)?
+                        .parse()
+                        .map_err(|_| ErroreStorage::InvalidData)?,
+                    azione: row
+                        .get::<_, String>(8)?
+                        .parse()
+                        .map_err(|_| ErroreStorage::InvalidData)?,
+                    epoca_membro: u64::try_from(row.get::<_, i64>(9)?)
+                        .map_err(|_| ErroreStorage::InvalidData)?,
+                    firma: row.get(10)?,
+                },
+            };
+            if !cambio.verifica(&gid, &gruppo.creatore_id, &gruppo.ruoli) {
+                return Err(ErroreStorage::InvalidData);
+            }
+            gruppo.ruoli.push(cambio);
         }
     }
 
@@ -417,7 +464,7 @@ fn carica_gruppi_tx(
 
     {
         let mut stmt = tx.prepare(
-            "SELECT group_id, target_id, epoch, revocation_signature FROM group_revocations",
+            "SELECT group_id, target_id, epoch, revocation_signature,issuer_id FROM group_revocations",
         )?;
         let rows = stmt.query_map([], |row| {
             Ok((
@@ -425,10 +472,11 @@ fn carica_gruppi_tx(
                 row.get::<_, String>(1)?,
                 row.get::<_, i64>(2)?,
                 row.get::<_, Vec<u8>>(3)?,
+                row.get::<_, Option<String>>(4)?,
             ))
         })?;
         for row in rows {
-            let (gid_raw, target_raw, epoca_raw, firma) = row?;
+            let (gid_raw, target_raw, epoca_raw, firma, issuer) = row?;
             if let (Ok(group_id), Ok(destinatario), Ok(epoca)) = (
                 GroupId::from_str(&gid_raw),
                 TacitusId::from_str(&target_raw),
@@ -436,7 +484,14 @@ fn carica_gruppi_tx(
             ) && let Ok(revoca) = RevocaGruppo::new(destinatario, epoca, firma)
                 && let Some(gruppo) = gruppi.get_mut(&group_id)
             {
-                gruppo.revoche.push(revoca);
+                gruppo.revoche.push(
+                    revoca.con_firmatario(
+                        issuer
+                            .map(|id| id.parse())
+                            .transpose()
+                            .map_err(|_| ErroreStorage::InvalidData)?,
+                    ),
+                );
             }
         }
     }

@@ -45,6 +45,7 @@ export type PersistedGroupMeta = Omit<Gruppo, 'messaggi' | 'rispostaInCorso'>;
 export type PartitionedMetaRecord = {
   version: typeof PARTITION_SCHEMA_VERSION;
   album?: PreferenzeAlbum;
+  preferenzeChat?: PersistedState['preferenzeChat'];
   chatArchiviate?: PersistedChatArchiviate;
   chatFissate?: PersistedChatFissate;
   conversazioniMeta: Record<TacitusId, PersistedConversationMeta>;
@@ -110,6 +111,9 @@ const extractConversationMeta = (
   tacitusId: conv.tacitusId,
   bozza: conv.bozza,
   nonLetti: conv.nonLetti,
+  ...(conv.reazioniNelContatore
+    ? { reazioniNelContatore: conv.reazioniNelContatore }
+    : {}),
   ...(conv.reazioniNonLette && conv.reazioniNonLette.length > 0
     ? { reazioniNonLette: conv.reazioniNonLette }
     : {}),
@@ -124,12 +128,16 @@ const extractGroupMeta = (group: Gruppo): PersistedGroupMeta => ({
   creatoreId: group.creatoreId,
   stato: group.stato,
   epocaCorrente: group.epocaCorrente,
+  ...(group.ruoli ? { ruoli: group.ruoli } : {}),
   certificatoMembro: group.certificatoMembro,
   membri: group.membri,
   invitatiInAttesa: group.invitatiInAttesa,
   revoche: group.revoche,
   bozza: group.bozza,
   nonLetti: group.nonLetti,
+  ...(group.reazioniNelContatore
+    ? { reazioniNelContatore: group.reazioniNelContatore }
+    : {}),
   ...(group.reazioniNonLette && group.reazioniNonLette.length > 0
     ? { reazioniNonLette: group.reazioniNonLette }
     : {}),
@@ -189,6 +197,9 @@ export const extractPartitionedView = (
   const meta: PartitionedMetaRecord = {
     version: PARTITION_SCHEMA_VERSION,
     ...(state.album !== undefined ? { album: state.album } : {}),
+    ...(state.preferenzeChat !== undefined
+      ? { preferenzeChat: state.preferenzeChat }
+      : {}),
     ...(state.chatArchiviate !== undefined
       ? { chatArchiviate: state.chatArchiviate }
       : {}),
@@ -404,6 +415,7 @@ const areConversationMetasEqual = (
       prev.tacitusId !== next.tacitusId ||
       prev.bozza !== next.bozza ||
       prev.nonLetti !== next.nonLetti ||
+      prev.reazioniNelContatore !== next.reazioniNelContatore ||
       !areStringArraysEqual(prev.reazioniNonLette, next.reazioniNonLette) ||
       !arePinnedMessagesEqual(prev.messaggiFissati, next.messaggiFissati)
     ) {
@@ -432,12 +444,14 @@ const areGroupMetasEqual = (
       prev.creatoreId !== next.creatoreId ||
       prev.stato !== next.stato ||
       prev.epocaCorrente !== next.epocaCorrente ||
+      prev.ruoli !== next.ruoli ||
       prev.certificatoMembro !== next.certificatoMembro ||
       prev.membri !== next.membri ||
       prev.invitatiInAttesa !== next.invitatiInAttesa ||
       prev.revoche !== next.revoche ||
       prev.bozza !== next.bozza ||
       prev.nonLetti !== next.nonLetti ||
+      prev.reazioniNelContatore !== next.reazioniNelContatore ||
       prev.silenziatoFinoA !== next.silenziatoFinoA ||
       prev.notificaMenzioniQuandoSilenziato !==
         next.notificaMenzioniQuandoSilenziato ||
@@ -481,6 +495,7 @@ const isMetaUnchanged = (
   next: PartitionedMetaRecord,
 ): boolean =>
   prev.album === next.album &&
+  prev.preferenzeChat === next.preferenzeChat &&
   areChatArchiviateEqual(prev.chatArchiviate, next.chatArchiviate) &&
   areChatFissateEqual(prev.chatFissate, next.chatFissate) &&
   prev.outbox === next.outbox &&
@@ -724,6 +739,9 @@ export const reassemblePartitionedState = (
   const rawSnapshot: Record<string, unknown> = {
     ...(parsedMeta.rawMeta.album !== undefined
       ? { album: parsedMeta.rawMeta.album }
+      : {}),
+    ...(parsedMeta.rawMeta.preferenzeChat !== undefined
+      ? { preferenzeChat: parsedMeta.rawMeta.preferenzeChat }
       : {}),
     ...(parsedMeta.rawMeta.chatArchiviate !== undefined
       ? { chatArchiviate: parsedMeta.rawMeta.chatArchiviate }

@@ -12,9 +12,10 @@ use tacitus_backend::{
             MAX_PAIRING_PREKEYS_PER_IDENTITY, PAIRING_KEY_BUNDLE_TTL_SECS, PAIRING_PREKEY_TTL_SECS,
         },
         gruppi::{
-            MASSIME_REVOCHE_PER_GRUPPO, MASSIMI_GRUPPI_IN_MEMORIA, MASSIMI_GRUPPI_SCIOLTI,
-            MASSIMI_GRUPPI_SCIOLTI_PER_IDENTITA, MASSIMO_GRUPPI_PER_IDENTITA,
-            MASSIMO_INVITI_PER_GRUPPO, MASSIMO_MEMBRI_PER_GRUPPO, MAX_GROUP_REVOCATIONS_PER_FRAME,
+            MASSIME_REVOCHE_PER_GRUPPO, MASSIMI_CAMBI_RUOLO, MASSIMI_GRUPPI_IN_MEMORIA,
+            MASSIMI_GRUPPI_SCIOLTI, MASSIMI_GRUPPI_SCIOLTI_PER_IDENTITA,
+            MASSIMO_GRUPPI_PER_IDENTITA, MASSIMO_INVITI_PER_GRUPPO, MASSIMO_MEMBRI_PER_GRUPPO,
+            MAX_GROUP_REVOCATIONS_PER_FRAME, MAX_GROUP_ROLE_CHANGES_PER_FRAME,
         },
         relay::{
             MAX_PINNED_MESSAGES_PER_CHAT, MAX_RELAY_BODY_BYTES, MAX_SYNC_BLOB_BYTES,
@@ -249,7 +250,7 @@ fn parse_lean_nat_and_buckets(source: &str) -> (BTreeMap<String, u128>, Vec<u128
 }
 
 fn live_rust_constants() -> BTreeMap<String, u128> {
-    let entries: [(&str, u128); 65] = [
+    let entries: [(&str, u128); 67] = [
         // protocol/src/pqc.rs
         ("CRYPTO_SUITE_V5", u128::from(CRYPTO_SUITE_V5)),
         ("P256_PUBLIC_KEY_LEN", P256_PUBLIC_KEY_LEN as u128),
@@ -407,6 +408,11 @@ fn live_rust_constants() -> BTreeMap<String, u128> {
         (
             "MASSIMI_GRUPPI_SCIOLTI_PER_IDENTITA",
             MASSIMI_GRUPPI_SCIOLTI_PER_IDENTITA as u128,
+        ),
+        ("MASSIMI_CAMBI_RUOLO", MASSIMI_CAMBI_RUOLO as u128),
+        (
+            "MAX_GROUP_ROLE_CHANGES_PER_FRAME",
+            MAX_GROUP_ROLE_CHANGES_PER_FRAME as u128,
         ),
         ("MASSIMI_GRUPPI_SCIOLTI", MASSIMI_GRUPPI_SCIOLTI as u128),
         (

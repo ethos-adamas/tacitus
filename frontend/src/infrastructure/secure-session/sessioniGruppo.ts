@@ -106,6 +106,8 @@ type GroupSessionState = {
   siblingPairwise: Map<string, SiblingPairwiseSession>;
   siblingReplayGuard: ReplayGuard;
   senderKey?: GroupSenderKey;
+  onlineRemoteDevices: Set<string>;
+  distributionDeadline?: number;
   distributedKeyIds: Map<string, string>;
   receiverKeys: Map<string, Map<string, GroupReceiverKey>>;
   lastSyncedPeers: Set<TacitusId>;
@@ -196,6 +198,7 @@ const siblingHkdfInfo = (params: {
 };
 
 export type GestoreSessioniGruppo = {
+  attesaDistribuzioneMs: (groupId: GroupId) => number;
   chiaveMittenteId: (groupId: GroupId) => string | undefined;
   cifraContenuto: (
     groupId: GroupId,
@@ -395,9 +398,22 @@ export const createSessioniGruppo = (
   const gruppi = new Map<GroupId, GroupSessionState>();
   const siblingOfferTimestamps = createMonotonicTimestampGenerator();
 
+  const attesaDistribuzioneMs = (groupId: GroupId): number =>
+    Math.max(0, (gruppi.get(groupId)?.distributionDeadline ?? 0) - Date.now());
+
   const isReady = (state: GroupSessionState): boolean => {
     const keyId = state.senderKey?.keyId();
     if (!keyId) return false;
+    // Una distribuzione successiva al primo invio non può aprire i messaggi precedenti.
+    if (
+      state.distributionDeadline !== undefined &&
+      Date.now() < state.distributionDeadline
+    ) {
+      for (const device of state.onlineRemoteDevices) {
+        if (state.distributedKeyIds.get(device) !== keyId) return false;
+      }
+    }
+    // Anche a scadenza serve una distribuzione riuscita su un canale remoto verificato.
     for (const [key, distributedKeyId] of state.distributedKeyIds.entries()) {
       if (
         state.ownId &&
@@ -1156,6 +1172,7 @@ export const createSessioniGruppo = (
         pairwiseExpectedHandshake: new Map(),
         siblingPairwise: new Map(),
         siblingReplayGuard: createReplayGuard(),
+        onlineRemoteDevices: new Set(),
         distributedKeyIds: new Map(),
         receiverKeys: new Map(),
         lastSyncedPeers: new Set(),
@@ -1179,6 +1196,12 @@ export const createSessioniGruppo = (
       }
     }
     state.lastSyncedPeers = nextPeerSet;
+    state.onlineRemoteDevices.clear();
+    for (const peerId of nextPeerSet) {
+      for (const deviceId of onlineDevicesByMember?.[peerId] ?? []) {
+        state.onlineRemoteDevices.add(formatCompositePeerKey(peerId, deviceId));
+      }
+    }
 
     if (nextPeerSet.size === 0 && ownSiblings.length === 0) {
       state.senderKey?.free();
@@ -1192,6 +1215,7 @@ export const createSessioniGruppo = (
       state.senderKey = undefined;
       state.distributedKeyIds.clear();
       state.senderKey = new GroupSenderKey(groupId, identita.tacitusId);
+      state.distributionDeadline = Date.now() + PAIRWISE_STALL_TIMEOUT_MS;
     }
 
     const hasNonLegacyOnlineDevice =
@@ -1660,6 +1684,7 @@ export const createSessioniGruppo = (
         pairwiseExpectedHandshake: new Map(),
         siblingPairwise: new Map(),
         siblingReplayGuard: createReplayGuard(),
+        onlineRemoteDevices: new Set(),
         distributedKeyIds: new Map(),
         receiverKeys: new Map(),
         lastSyncedPeers: new Set(
@@ -1943,6 +1968,7 @@ export const createSessioniGruppo = (
   };
 
   return {
+    attesaDistribuzioneMs,
     chiaveMittenteId,
     cifraContenuto,
     cifraMessaggio,

@@ -2,7 +2,7 @@
 
 **Messaggi, foto, vocali e chiamate private — senza account, senza numero di telefono e senza cloud.**
 
-Tacitus è una web app installabile su smartphone e computer progettata per restare semplice da usare e sobria nei dati che lascia in giro: scegli un nickname, condividi il tuo link o codice QR con chi vuoi sentire e inizi a scrivere. Tutto viene cifrato sui tuoi dispositivi prima di partire.
+Tacitus è una web app installabile su smartphone e computer progettata per restare semplice da usare e sobria nei dati che lascia in giro: scegli un nickname, condividi il tuo link o codice QR con chi vuoi sentire e inizi a scrivere. Messaggi e allegati vengono cifrati sui tuoi dispositivi prima di partire.
 
 Puoi leggere la cronologia completa delle novità in italiano semplice in [`CHANGELOG.md`](CHANGELOG.md).
 
@@ -11,16 +11,24 @@ Puoi leggere la cronologia completa delle novità in italiano semplice in [`CHAN
 ## Come iniziare in 3 passaggi
 
 1. **Scegli un nickname** — Apri Tacitus, scegli un nome da 3 a 24 caratteri e premi *Crea identità*. Non servono email, numero di telefono né password su alcun server.
-2. **Scambia il contatto** — Tocca *Condividi il mio link* per mostrare il tuo codice QR o inviare il tuo link personale, oppure premi *Aggiungi contatto* per incollare il link o il Tacitus ID di un'altra persona (funziona anche se in quel momento è offline).
+2. **Scambia il contatto** — Tocca *Condividi il mio link* per mostrare il tuo codice QR o inviare il tuo link personale, oppure premi *Aggiungi contatto* per scansionare il suo QR, incollare il link o il Tacitus ID (funziona anche se in quel momento è offline).
 3. **Inizia a parlare** — Appena l'altra persona accetta la richiesta, la conversazione è subito pronta e protetta automaticamente.
 
 ---
 
 ## Cosa puoi fare su Tacitus
 
-- **Chat singole e gruppi privati** — Messaggi di testo con risposte (su computer basta un doppio clic), reazioni emoji, messaggi fissati a catena, menzioni `@nickname` e `@all`, ricerca dentro una chat o in tutte le chat (`Ctrl+K`), chat fissate e riordinabili in cima, **chat archiviate**, **nomi locali** per i contatti visibili solo a te e *Messaggi salvati* per i tuoi appunti personali.
-- **Foto, album e file originali** — Invia fino a 10 foto insieme con un pannello compatto a fisarmonica che si richiude automaticamente mentre le immagini partono; ogni foto inviata viene automaticamente ripulita da tutti i metadati nascosti (posizione GPS, modello della fotocamera, data di scatto e profili). Puoi anche inviare file originali senza compressione, sempre con consenso esplicito alla ricezione.
-- **Messaggi vocali** — Tieni premuto il microfono per registrare con l'onda acustica in tempo reale (o scorri verso l'alto per registrare a mani libere). I vocali arrivano anche se il destinatario è offline (restano disponibili fino a 7 giorni) e si ascoltano a velocità `1x`, `1.5x` o `2x`.
+- **Chat singole e gruppi privati** — Modifica un testo dal menu o premi Freccia su a campo vuoto. Puoi usare grassetto, corsivo, barrato e codice, rispondere scorrendo su una bolla, reagire e fissare messaggi, citare `@nickname` o `@all`. Seleziona più messaggi per copiarli, salvarli o inoltrarli. Dopo un salto puoi tornare al punto di partenza.
+- **Elenco chat** — Seleziona più conversazioni per archiviarle, silenziarle o cancellarne la cronologia locale. I contatti restano in rubrica. La cronologia può tornare da un dispositivo collegato. Puoi assegnare nomi locali, fissare e riordinare le chat. Se abiliti l’anteprima vedrai anche ora, bozze e allegati. L’opzione separata *Ultra Privacy* copre contatti e messaggi finché li tocchi o ci passi sopra col mouse. Entrambe sono disattivate all’inizio.
+- **Gruppi** — Il proprietario può nominare e revocare più amministratori, affidare la proprietà a un altro membro o sciogliere il gruppo. Gli amministratori gestiscono gli inviti e i membri ordinari. I sondaggi sono riservati ai membri del gruppo, che possono associare i voti a chi li esprime.
+- **Foto, video e file** — Scatta foto e registra video dalla chat, aggiungi didascalie e riproduci i video compatibili con il browser. Puoi ritagliare, ruotare e annotare le foto, scegliere la qualità e inviarne fino a dieci insieme. Le foto passano per una nuova codifica WebP che rimuove i metadati. I file originali e i video possono conservarli. Puoi sfogliare i PDF e usare GIF e adesivi locali.
+- **Trasferimenti** — Invia file fino a 32 MiB in privato e 10 MiB nei gruppi, anche a chi è offline. Puoi riprendere o annullare un trasferimento. In privato rispettiamo la scelta del destinatario sulla ricezione. Aggiorna i dispositivi coinvolti per usare le nuove funzioni, soprattutto nei gruppi. Lo ZIP scaricato con la selezione multipla contiene copie in chiaro.
+- **Vocali** — Tieni premuto il microfono o scorri verso l’alto per registrare a mani libere. Distingui i vocali mai ascoltati e continua ad ascoltare mentre cambi chat, anche a velocità `1.5x` o `2x`.
+- **Ricerca e Media** — Cerca nella chat o in tutte le conversazioni (`Ctrl+K`). Usa `da:nome` o `da:"Mario Rossi" preventivo` per filtrare per mittente. Nelle schede Foto e video, File, Link e Vocali puoi cercare per mese e tornare al messaggio originale.
+- **Messaggi salvati** — Raccogli messaggi con un collegamento privato alla provenienza. Organizza le note per chat o etichetta, crea liste da spuntare e imposta promemoria. Gli avvisi appaiono in Tacitus quando è aperto e sbloccato, anche al rientro.
+- **Modalità aereo** — Dopo la prima apertura online e il completamento dell’installazione locale puoi riaprire l’app offline sullo stesso browser. Consulta e cerca la cronologia e gli allegati presenti sul dispositivo. Prepara testi e vocali nelle chat già configurate. Tacitus li invia quando torna la rete e l’app è aperta e sbloccata.
+- **Dati e archiviazione** — Consulta lo spazio occupato per chat, verifica le copie sugli altri dispositivi collegati disponibili e rimuovi gli allegati per tipo. Una copia locale può tornare con la sincronizzazione. Esporta la cronologia testuale in un archivio cifrato di sola lettura protetto da password, fino a 32 MiB. L’archivio esclude i contenuti binari degli allegati e le chiavi. Conserva la password, indispensabile per rileggerlo. Per trasferire l’identità usa il collegamento dispositivi.
+
 - **Chiamate vocali, video e condivisione schermo** — Chiamate 1:1 e di gruppo (fino a 8 persone) cifrate end-to-end, con possibilità di tenere accese **webcam e condivisione schermo insieme**, regolare il volume di ogni partecipante, adattare ogni video senza ritagli e trasferire o affiancare un altro tuo dispositivo durante la chiamata.
 - **Fino a 5 dispositivi alla pari, senza cloud** — Collega smartphone, tablet e computer allo stesso Tacitus ID inquadrando un codice QR (con Passkey opzionale per autorizzare o revocare dispositivi). I tuoi dispositivi si sincronizzano direttamente tra loro in forma cifrata — chat, foto, file, vocali, chat fissate, archiviate e nomi locali — senza mai salvare la cronologia in chiaro sul server.
 - **App installabile e Blocco app con passcode** — Funziona nel browser e si installa come app su Android, iOS/iPadOS e desktop, con notifiche discrete che non mostrano mai mittente né testo. Puoi attivare un **Blocco app con passcode** e blocco automatico dopo inattività.
@@ -30,14 +38,11 @@ Puoi leggere la cronologia completa delle novità in italiano semplice in [`CHAN
 
 ## Come protegge i tuoi dati (e cosa vede il server)
 
-Su Tacitus il server fa soltanto da **postino cieco**: smista buste chiuse tra persone che si sono accettate a vicenda. Se la persona a cui scrivi è offline, il server tiene da parte la busta cifrata per **massimo 7 giorni** e la cancella subito appena la consegna.
+Il server smista messaggi cifrati e può metterli in coda fino a **7 giorni**. I blocchi cifrati degli allegati possono restare sul relay fino a 7 giorni anche dopo il download, l’annullamento o il rifiuto. Le copie già consegnate rimangono sui dispositivi.
 
-> **Cosa vede e cosa NON vede il server**
->
-> - **Il server NON vede mai**: il testo dei messaggi, le foto, i file allegati, l'audio dei vocali, il flusso audio/video/schermo delle chiamate, i nomi locali dei tuoi contatti, le note nei *Messaggi salvati* né le tue chiavi private.
-> - **Il server vede soltanto**: chi è connesso in quel momento, quale Tacitus ID invia una busta cifrata a quale destinatario, l'orario, la dimensione approssimativa a fasce fisse e i metadati minimi indispensabili per recapitare richieste di contatto, inviti di gruppo, blocchi e notifiche push generiche.
+Il relay vede gli identificativi necessari alla consegna, le connessioni, gli orari, gli inviti e i ruoli dei gruppi. Osserva anche dimensioni e identificativi dei blocchi cifrati e può correlare il traffico. I contenuti dei messaggi e dei media, le note personali, i nomi locali e le chiavi private restano riservati. Il silenziamento di una singola chat agisce sulle notifiche locali. Ad app chiusa può ancora arrivare un avviso Web Push generico, privo di mittente e contenuto.
 
-Sotto il cofano, Tacitus v5.2.0 protegge automaticamente chat, gruppi, chiamate e sincronizzazione multi-dispositivo con crittografia ibrida **post-quantistica** (Tacitus V5 / Suite `0x05`) e include una **suite di verifica formale in Lean 4** che dimostra meccanicamente le proprietà critiche del protocollo e del relay.
+Tacitus 5.3.0 mantiene il protocollo V5 e la suite ibrida post-quantistica `0x05`. La [verifica in Lean 4](formal/README.md) descrive le proprietà dimostrate nei modelli. Per la consegna dei file consulta la [decisione sugli allegati asincroni](docs/adr/0005-asynchronous-attachments.md).
 
 ---
 
@@ -99,7 +104,7 @@ Il manifest [`deploy/backend.yaml`](deploy/backend.yaml) esegue `tacitus-backend
 - `DATABASE_PATH` (se omesso usa SQLite `:memory:`)
 - `VAPID_PUBLIC_KEY`, `VAPID_PRIVATE_KEY`, `VAPID_SUBJECT` (opzionali, per notifiche Web Push RFC 8291 + VAPID)
 - `ICE_STUN_URLS`, `TURN_URLS`, `TURN_SECRET` (opzionali, per credenziali TURN temporanee RFC 5389 con [`deploy/coturn.yaml`](deploy/coturn.yaml))
-- `MEDIA_TOKEN_SECRET` (segreto HMAC per `/api/v5/media/{voice,sync}`)
+- `MEDIA_TOKEN_SECRET` (segreto HMAC per `/api/v5/media/{voice,sync,attachment}`)
 - `METRICS_LISTEN_ADDR` (default `0.0.0.0:9090`, vuoto per disabilitarlo)
 
 Per generare una coppia di chiavi VAPID P-256 e creare il Secret `tacitus-vapid` su K3s (non committare mai la chiave privata):

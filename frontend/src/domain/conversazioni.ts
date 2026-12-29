@@ -11,6 +11,7 @@ export type Conversazione = {
   bozza: string;
   messaggi: Messaggio[];
   nonLetti: number;
+  reazioniNelContatore?: number;
   rispostaInCorso?: RiferimentoRisposta;
   reazioniNonLette?: string[];
   messaggiFissati?: MessaggioFissato[];

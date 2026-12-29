@@ -993,7 +993,7 @@ test.describe('Tacitus 2.0.0', () => {
     expect(swRegistered).toBe(true);
   });
 
-  test('consegna offline 1-a-1: Bob chiude la pagina, Alice invia testo con foto disabilitate e Bob decifra al rientro senza riassociare', async ({
+  test('consegna offline 1-a-1: Bob chiude la pagina, Alice invia testo con foto abilitate e Bob decifra al rientro senza riassociare', async ({
     browser,
   }) => {
     // Given: Alice and Bob match online and persist their offline_capable Double Ratchet state
@@ -1013,7 +1013,7 @@ test.describe('Tacitus 2.0.0', () => {
     // When: Bob closes his page completely while keeping his BrowserContext (IndexedDB + localStorage)
     await bob.page.close();
 
-    // Then: Alice sees Bob offline, text composer remains enabled with placeholder, and Aggiungi foto is disabled
+    // Then: Alice sees Bob offline, text composer remains enabled with placeholder, and Aggiungi foto is enabled
     await expect(
       alice.page.locator('.conversation-title .contact-state'),
     ).toHaveText('Offline', { timeout: 15_000 });
@@ -1037,11 +1037,10 @@ test.describe('Tacitus 2.0.0', () => {
     const photoButton = alice.page.getByRole('menuitem', {
       name: 'Aggiungi foto',
     });
-    await expect(photoButton).toBeDisabled();
-    await expect(photoButton).toHaveAttribute(
-      'title',
-      'Le foto possono essere inviate quando il contatto è online',
-    );
+    await expect(photoButton).toBeEnabled();
+    await expect(
+      alice.page.getByRole('menuitem', { name: 'Allega file' }),
+    ).toBeEnabled();
 
     // When: Alice sends a text message while Bob is completely offline, then Bob opens a new page
     const frameIndexBeforeSend = alice.receivedFrames.length;
@@ -1671,4 +1670,103 @@ test.describe('Tacitus 2.0.0', () => {
 
     await closePersonas(alice);
   });
+});
+
+test('Gruppo con due nuove identità, nomina amministratore, trasferimento di proprietà e voto in un sondaggio cifrato', async ({
+  browser,
+}) => {
+  test.setTimeout(60_000);
+  // Given due nuove Identità locali entrano nello stesso Gruppo
+  const [alice, bob] = await Promise.all([
+    createPersona(browser, 'alice_ruoli'),
+    createPersona(browser, 'bob_ruoli'),
+  ]);
+  const button = (person: Persona, name: string) =>
+    person.page.getByRole('button', { name, exact: true });
+  const group = 'Gruppo del fine settimana';
+  const question = 'Quando ci vediamo al parco?';
+  const poll = (person: Persona) =>
+    person.page.getByRole('group', { name: question, exact: true });
+  try {
+    await matchContacts(alice, bob);
+    await button(alice, 'Crea gruppo').click();
+    await alice.page.getByLabel('Nome del gruppo').fill(group);
+    await alice.page.getByRole('checkbox', { name: bob.nickname }).check();
+    await alice.page
+      .getByRole('dialog')
+      .getByRole('button', { name: 'Crea gruppo' })
+      .click();
+    await bob.page
+      .locator('.group-invite', { hasText: group })
+      .getByRole('button', { name: 'Accetta' })
+      .click();
+    await openGroupIfClosed(bob.page, group);
+    for (const person of [alice, bob]) {
+      await expect(
+        person.page.locator('.conversation-title').getByText('2 online'),
+      ).toBeVisible({ timeout: 15_000 });
+      await button(person, 'Impostazioni del gruppo').click();
+    }
+
+    // When Alice nomina Bob Amministratore
+    await button(alice, `Nomina amministratore ${bob.nickname}`).click();
+    await button(alice, 'Nomina amministratore').click();
+
+    // Then Bob può gestire gli inviti ma non assegnare ruoli
+    await expect(
+      button(alice, `Revoca amministratore ${bob.nickname}`),
+    ).toBeVisible();
+    await expect(button(bob, 'Aggiungi membro')).toBeVisible();
+    await expect(
+      button(bob, `Trasferisci proprietà a ${alice.nickname}`),
+    ).toHaveCount(0);
+
+    // When Alice trasferisce la proprietà a Bob
+    await button(alice, `Trasferisci proprietà a ${bob.nickname}`).click();
+    await button(alice, 'Trasferisci proprietà').click();
+
+    // Then solo Bob ha i comandi del Proprietario
+    await expect(
+      button(bob, `Trasferisci proprietà a ${alice.nickname}`),
+    ).toBeVisible();
+    await expect(
+      alice.page.getByText('Proprietario', { exact: true }),
+    ).toBeVisible();
+    await expect(button(alice, 'Aggiungi membro')).toHaveCount(0);
+    await Promise.all([
+      alice.page.keyboard.press('Escape'),
+      bob.page.keyboard.press('Escape'),
+    ]);
+
+    // When il nuovo Proprietario crea un sondaggio e Alice vota
+    await button(bob, 'Allega').click();
+    await bob.page.getByRole('menuitem', { name: 'Sondaggio' }).click();
+    await bob.page.getByLabel('Domanda').fill(question);
+    await bob.page.getByLabel('Opzione 1').fill('Sabato sera');
+    await bob.page.getByLabel('Opzione 2').fill('Domenica sera');
+    await button(bob, 'Invia sondaggio').click();
+    const choice = poll(alice).getByRole('button', { name: /Domenica sera/ });
+    await choice.click();
+
+    // Then Bob riceve il voto e sul relay transitano solo buste cifrate
+    await expect(choice).toHaveAttribute('aria-pressed', 'true');
+    await expect(
+      poll(bob).getByRole('button', { name: /Domenica sera/ }),
+    ).toContainText('1 · 100%', { timeout: 15_000 });
+    for (const person of [alice, bob]) {
+      const messages = person.receivedFrames.filter(
+        frame => frame.type === 'group.message.received',
+      );
+      expect(messages).toContainEqual(
+        expect.objectContaining({
+          body: expect.stringContaining('"ciphertext"'),
+        }),
+      );
+      expect(JSON.stringify(messages)).not.toMatch(
+        /group\.(poll|vote)|Quando ci vediamo|Sabato sera|Domenica sera/,
+      );
+    }
+  } finally {
+    await closePersonas(alice, bob);
+  }
 });

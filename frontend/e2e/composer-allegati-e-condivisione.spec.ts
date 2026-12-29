@@ -282,6 +282,9 @@ test.describe('Tacitus — Menu allegati del composer e Condividi un contatto', 
         await expectVerticalAttachmentMenu(attachButton, menu, [
           'Aggiungi foto',
           'Allega file',
+          'Video',
+          'Fotocamera',
+          'Adesivi e GIF',
           'Condividi contatto',
         ]);
 
@@ -353,6 +356,9 @@ test.describe('Tacitus — Menu allegati del composer e Condividi un contatto', 
         await expectVerticalAttachmentMenu(attachButton, menu, [
           'Aggiungi foto',
           'Allega file',
+          'Video',
+          'Fotocamera',
+          'Adesivi e GIF',
           'Condividi contatto',
         ]);
 
@@ -395,7 +401,13 @@ test.describe('Tacitus — Menu allegati del composer e Condividi un contatto', 
       await expectVerticalAttachmentMenu(
         savedAttachment.attachButton,
         savedAttachment.menu,
-        ['Aggiungi foto', 'Allega file'],
+        [
+          'Aggiungi foto',
+          'Allega file',
+          'Video',
+          'Fotocamera',
+          'Adesivi e GIF',
+        ],
       );
       await expect(
         savedAttachment.menu.getByRole('menuitem', {
@@ -608,4 +620,283 @@ test.describe('Tacitus — Menu allegati del composer e Condividi un contatto', 
       await closePersonas(alice, bob, ...shareContacts);
     }
   });
+});
+
+test('5.3 modifica con Freccia Su, salva con provenienza e riapre una checklist dopo il riavvio', async ({
+  browser,
+}) => {
+  test.setTimeout(60_000);
+  // Given
+  const alice = await createPersona(browser, 'alice_edit');
+  const bob = await createPersona(browser, 'bob_edit');
+  try {
+    await matchContacts(alice, bob);
+    await openChatRow(alice.page, bob.nickname);
+    await openChatRow(bob.page, alice.nickname);
+    const field = alice.page.getByLabel('Messaggio', { exact: true });
+    await field.fill('Nota da correggere');
+    await field.press('Enter');
+    await expect(bob.page.locator('.messages')).toContainText(
+      'Nota da correggere',
+    );
+    // When
+    await field.press('ArrowUp');
+    await expect(
+      alice.page.getByRole('region', { name: 'Modifica messaggio' }),
+    ).toBeVisible();
+    await field.fill('Nota **corretta**');
+    await field.press('Enter');
+    const remote = bob.page.locator('.messages article');
+    await expect(remote.locator('strong')).toHaveText('corretta');
+    await expect(remote).toHaveCount(1);
+    await remote.click({ button: 'right' });
+    await bob.page
+      .getByRole('button', { name: 'Salva nei messaggi salvati' })
+      .click();
+    await openSavedMessages(bob.page);
+    await bob.page.getByRole('button', { name: 'Organizza nota' }).click();
+    await bob.page.getByLabel('Etichette', { exact: true }).fill('Spesa');
+    await bob.page.getByLabel('Lista di controllo').fill('Pane\nLatte');
+    await bob.page.getByRole('button', { name: 'Salva modifiche' }).click();
+    await bob.page.getByRole('checkbox', { name: 'Pane' }).click();
+    await bob.page.waitForTimeout(600);
+    await bob.page.reload();
+    await openSavedMessages(bob.page);
+    // Then
+    await expect(
+      bob.page.getByRole('checkbox', { name: 'Pane' }),
+    ).toBeChecked();
+    await expect(
+      bob.page.getByRole('checkbox', { name: 'Latte' }),
+    ).not.toBeChecked();
+    await bob.page.getByTitle('Vai al messaggio originale').click();
+    await expect(bob.page.locator('.message-highlighted')).toContainText(
+      'corretta',
+    );
+  } finally {
+    await closePersonas(alice, bob);
+  }
+});
+
+test('5.3 recapita un file a un destinatario offline quando il mittente ha già chiuso', async ({
+  browser,
+}) => {
+  test.setTimeout(60_000);
+  // Given
+  const alice = await createPersona(browser, 'alice_async');
+  const bob = await createPersona(browser, 'bob_async');
+  try {
+    await matchContacts(alice, bob);
+    await openChatRow(alice.page, bob.nickname);
+    await bob.page.waitForTimeout(550);
+    await bob.page.close();
+    await expect(alice.page.locator('.conversation-title')).toContainText(
+      'Offline',
+    );
+    // When
+    const data = Buffer.alloc(1_100_000, 42);
+    await alice.page.getByLabel('Scegli file', { exact: true }).setInputFiles({
+      name: 'progetto.dat',
+      mimeType: 'application/octet-stream',
+      buffer: data,
+    });
+    await expect(alice.page.locator('.messages')).toContainText(
+      'progetto.dat',
+      { timeout: 15_000 },
+    );
+    await alice.page.close();
+    const back = await bob.context.newPage();
+    await back.goto('/');
+    await openChatRow(back, alice.nickname);
+    await back.getByRole('button', { name: 'Accetta file' }).click();
+    // Then
+    const pending = back.waitForEvent('download');
+    await back.getByRole('button', { name: 'Scarica progetto.dat' }).click();
+    const file = await pending;
+    expect(file.suggestedFilename()).toBe('progetto.dat');
+    const stream = await file.createReadStream();
+    const chunks: Buffer[] = [];
+    for await (const chunk of stream) chunks.push(chunk);
+    expect(Buffer.concat(chunks).equals(data)).toBe(true);
+  } finally {
+    await closePersonas(alice, bob);
+  }
+});
+
+test('5.3 fotocamera e catalogo locale producono foto modificate, GIF e video riproducibili', async ({
+  browser,
+}) => {
+  test.setTimeout(70_000);
+  const mobile = Boolean(test.info().project.use.isMobile);
+  // Given
+  const alice = await createPersona(browser, 'alice_video');
+  const bob = await createPersona(browser, 'bob_video');
+  try {
+    await matchContacts(alice, bob);
+    await openChatRow(alice.page, bob.nickname);
+    await openChatRow(bob.page, alice.nickname);
+    const attach = async (name: string) => {
+      const { menu } = await openAttachmentMenu(alice.page, mobile);
+      await menu.getByRole('menuitem', { name }).click();
+    };
+    // When
+    await attach('Fotocamera');
+    await alice.page.getByRole('button', { name: 'Scatta' }).click();
+    await alice.page.getByRole('button', { name: 'Modifica foto 1' }).click();
+    await alice.page.getByRole('button', { name: 'Ruota' }).click();
+    await alice.page
+      .getByLabel('Qualità')
+      .selectOption({ label: 'Risparmio dati' });
+    await alice.page.getByRole('button', { name: 'Applica modifiche' }).click();
+    await alice.page.getByLabel('Didascalia foto').fill('Paesaggio');
+    await alice.page.getByRole('button', { name: 'Invia album' }).click();
+    await bob.page.getByRole('button', { name: 'Accetta foto' }).click();
+    await expect(bob.page.locator('.messages')).toContainText('Paesaggio');
+    await attach('Adesivi e GIF');
+    await alice.page.getByRole('button', { name: 'GIF', exact: true }).click();
+    await alice.page.getByRole('button', { name: 'Invia Ciao' }).click();
+    await expect(bob.page.locator('.file-preview img')).toBeVisible({
+      timeout: 12_000,
+    });
+    await attach('Fotocamera');
+    await alice.page.getByRole('button', { name: 'Registra video' }).click();
+    const stop = alice.page.getByRole('button', {
+      name: 'Ferma registrazione',
+    });
+    await expect(stop).toBeVisible();
+    await alice.page.waitForTimeout(1200);
+    await stop.click();
+    await alice.page
+      .getByLabel('Didascalia', { exact: true })
+      .fill('Video di prova');
+    await alice.page.getByRole('button', { name: 'Invia video' }).click();
+    // Then
+    await expect(bob.page.locator('.messages')).toContainText('Video di prova');
+    await bob.page.getByRole('button', { name: 'Apri video' }).click();
+    const video = bob.page.locator('.messages video');
+    await expect(video).toBeVisible();
+    await expect
+      .poll(() => video.evaluate((v: HTMLVideoElement) => v.videoWidth))
+      .toBeGreaterThan(0);
+  } finally {
+    await closePersonas(alice, bob);
+  }
+});
+
+test('5.3 seleziona, copia e inoltra più messaggi in ordine senza cancellare la bozza', async ({
+  browser,
+}) => {
+  test.setTimeout(60_000);
+  // Given
+  const alice = await createPersona(browser, 'alice_batch');
+  const bob = await createPersona(browser, 'bob_batch');
+  try {
+    await bob.context.grantPermissions(['clipboard-write', 'clipboard-read']);
+    await matchContacts(alice, bob);
+    await openChatRow(alice.page, bob.nickname);
+    await openChatRow(bob.page, alice.nickname);
+    const input = alice.page.getByLabel('Messaggio', { exact: true });
+    const messages = ['Primo testo', 'Secondo testo'];
+    for (const text of messages) {
+      await input.fill(text);
+      await input.press('Enter');
+      await expect(bob.page.locator('.messages')).toContainText(text);
+    }
+    const bobInput = bob.page.getByLabel('Messaggio', { exact: true });
+    await bobInput.fill('Appunto personale');
+    const select = async () => {
+      const rows = bob.page.locator('.messages article');
+      await rows.nth(1).click({ button: 'right' });
+      await bob.page
+        .getByRole('button', { name: 'Seleziona', exact: true })
+        .click();
+      await rows
+        .first()
+        .getByRole('button', { name: 'Seleziona messaggio' })
+        .click();
+      return bob.page.getByRole('toolbar', { name: 'Messaggi selezionati' });
+    };
+    // When
+    await (await select()).getByRole('button', { name: 'Copia testo' }).click();
+    await expect
+      .poll(() => bob.page.evaluate(() => navigator.clipboard.readText()))
+      .toBe(messages.join('\n'));
+    await (await select()).getByRole('button', { name: 'Inoltra' }).click();
+    await bob.page
+      .getByRole('dialog')
+      .getByRole('button', { name: /alice_batch/ })
+      .click();
+    // Then
+    await expect(alice.page.locator('.messages article.incoming p')).toHaveText(
+      messages,
+    );
+    await expect(bobInput).toHaveValue('Appunto personale');
+  } finally {
+    await closePersonas(alice, bob);
+  }
+});
+
+test('5.3 apre un PDF locale e scarica più allegati solo dopo la conferma dello ZIP in chiaro', async ({
+  browser,
+}) => {
+  // Given
+  const { unzipSync } = await import('fflate');
+  const alice = await createPersona(browser, 'alice_pdf');
+  const { page } = alice;
+  try {
+    await openSavedMessages(page);
+    const doc = await alice.context.newPage();
+    await doc.setContent('<p>Promemoria di prova</p>');
+    const pdf = await doc.pdf();
+    await doc.close();
+    const picker = page.getByLabel('Scegli file', { exact: true });
+    await picker.setInputFiles({
+      name: 'nota.pdf',
+      mimeType: 'application/pdf',
+      buffer: pdf,
+    });
+    await page.getByRole('button', { name: 'Anteprima PDF' }).click();
+    await expect
+      .poll(() =>
+        page
+          .locator('.file-preview canvas')
+          .evaluate((node: HTMLCanvasElement) => node.width),
+      )
+      .toBeGreaterThan(300);
+    await page.getByRole('button', { name: 'Chiudi anteprima' }).click();
+    await picker.setInputFiles({
+      name: 'appunto.txt',
+      mimeType: 'text/plain',
+      buffer: Buffer.from('Seconda nota'),
+    });
+    // When
+    const rows = page.locator('.messages article');
+    await expect(rows).toHaveCount(2);
+    await rows.last().click({ button: 'right' });
+    await page.getByRole('button', { name: 'Seleziona', exact: true }).click();
+    await rows
+      .first()
+      .getByRole('button', { name: 'Seleziona messaggio' })
+      .click();
+    await page.getByRole('button', { name: 'Scarica allegati in ZIP' }).click();
+    await expect(page.getByRole('alertdialog')).toContainText(
+      'copie in chiaro',
+    );
+    const pending = page.waitForEvent('download');
+    await page
+      .getByRole('button', { name: 'Scarica ZIP', exact: true })
+      .click();
+    // Then
+    const file = await pending;
+    const chunks: Buffer[] = [];
+    for await (const part of await file.createReadStream()) chunks.push(part);
+    const archive = unzipSync(Buffer.concat(chunks));
+    expect(Object.keys(archive)).toEqual(['1-nota.pdf', '2-appunto.txt']);
+    expect(Buffer.from(archive['1-nota.pdf']).equals(pdf)).toBe(true);
+    expect(Buffer.from(archive['2-appunto.txt']).toString()).toBe(
+      'Seconda nota',
+    );
+  } finally {
+    await closePersonas(alice);
+  }
 });

@@ -1,16 +1,21 @@
 import {
+  createContext,
   useCallback,
   useContext,
   useEffect,
   useId,
+  useMemo,
+  type ReactNode,
   useRef,
   useState,
   useSyncExternalStore,
   type KeyboardEvent as ReactKeyboardEvent,
   type PointerEvent as ReactPointerEvent,
 } from 'react';
-import { Loader2, Pause, Play, RotateCcw } from 'lucide-react';
+import { createPortal } from 'react-dom';
+import { Loader2, Pause, Play, RotateCcw, X } from 'lucide-react';
 import { ReactReduxContext } from 'react-redux';
+import { vocaleAscoltato } from '../../application/store/eventi';
 import { chiaveRevisioneAssetSync } from '../../application/store/dispositiviSlice';
 import type { MessaggioVocale } from '../../domain/messaggi';
 import {
@@ -249,8 +254,14 @@ export type VoiceMessagePlayerProps = {
   vocale: MessaggioVocale;
   direction: 'inviato' | 'ricevuto';
   scopeId?: string;
+  messageId?: string;
+  group?: boolean;
+  unheard?: boolean;
   localBlobUrl?: string;
-  loadAudioBytes: (vocale: MessaggioVocale) => Promise<Uint8Array>;
+  loadAudioBytes: (
+    vocale: MessaggioVocale,
+    scopeId?: string,
+  ) => Promise<Uint8Array>;
 };
 
 type PlaybackStatus =
@@ -259,21 +270,115 @@ type PlaybackStatus =
 const formatPlaybackRate = (rate: (typeof PLAYBACK_RATES)[number]): string =>
   `${rate}x`;
 
-export const VoiceMessagePlayer = ({
+type VoiceRequest = {
+  key: string;
+  props: VoiceMessagePlayerProps;
+  seekMs: number;
+  rateIndex: number;
+};
+
+type InlineVoiceTarget = { id: string; node: HTMLDivElement };
+
+const PlaybackContext = createContext<
+  | {
+      activeKey?: string;
+      start: (request: VoiceRequest) => void;
+      attach: (target: InlineVoiceTarget) => () => void;
+    }
+  | undefined
+>(undefined);
+
+// The shell owns the audio. Only the controls move between message rows and the mini-player.
+export const VoicePlaybackHost = ({ children }: { children: ReactNode }) => {
+  const [request, start] = useState<VoiceRequest>();
+  const [targets, setTargets] = useState<InlineVoiceTarget[]>([]);
+  const close = useCallback(() => start(undefined), []);
+  const attach = useCallback((target: InlineVoiceTarget) => {
+    setTargets(items => [...items, target]);
+    return () => setTargets(items => items.filter(item => item !== target));
+  }, []);
+  const context = useMemo(
+    () => ({ activeKey: request?.key, start, attach }),
+    [attach, request?.key],
+  );
+  return (
+    <PlaybackContext.Provider value={context}>
+      {children}
+      {request && (
+        <VoicePlayback
+          key={request.key}
+          {...request.props}
+          request={request}
+          targets={targets}
+          close={close}
+        />
+      )}
+    </PlaybackContext.Provider>
+  );
+};
+
+export const VoiceMessagePlayer = (props: VoiceMessagePlayerProps) => {
+  const host = useContext(PlaybackContext);
+  const targetId = useId();
+  const attach = host?.attach;
+  const setTarget = useCallback(
+    (node: HTMLDivElement | null) =>
+      node && attach ? attach({ id: targetId, node }) : undefined,
+    [attach, targetId],
+  );
+  if (!host) return <VoicePlayback {...props} />;
+  const key = JSON.stringify([
+    props.group ?? false,
+    props.scopeId,
+    props.messageId,
+    props.vocale.blobId,
+  ]);
+  if (host.activeKey === key)
+    return <div ref={setTarget} className="voice-inline-controls" />;
+  const activate = (seekMs: number, rateIndex: number) =>
+    host.start({ key, props, seekMs, rateIndex });
+  return <VoicePlayback {...props} activate={activate} />;
+};
+
+const VoicePlayback = ({
+  activate,
+  request,
+  targets,
+  close,
   direction,
   loadAudioBytes,
   localBlobUrl,
   scopeId,
+  messageId,
+  group = false,
+  unheard = false,
   vocale,
-}: VoiceMessagePlayerProps) => {
+}: VoiceMessagePlayerProps & {
+  activate?: (seekMs: number, rateIndex: number) => void;
+  request?: VoiceRequest;
+  targets?: InlineVoiceTarget[];
+  close?: () => void;
+}) => {
   const playerId = useId();
+  const reduxStore = useContext(ReactReduxContext)?.store;
+  const [status, setStatus] = useState<PlaybackStatus>('idle');
+  const [heardBlob, setHeardBlob] = useState<string>();
+  const showUnheard =
+    direction === 'ricevuto' && unheard && heardBlob !== vocale.blobId;
+  const playbackStarted = useCallback(() => {
+    setStatus('playing');
+    if (!showUnheard || !messageId || !scopeId) return;
+    setHeardBlob(vocale.blobId);
+    reduxStore?.dispatch(
+      vocaleAscoltato({ scopeId, messageId, group, blobId: vocale.blobId }),
+    );
+  }, [showUnheard, scopeId, messageId, group, vocale.blobId, reduxStore]);
   const effectiveScopeId = scopeId ?? DEFAULT_VOICE_SYNC_SCOPE;
   const { hasLinkedDevices, syncRevision } = useOptionalVoiceSync(
     effectiveScopeId,
     vocale.blobId,
   );
   const audioRef = useRef<HTMLAudioElement | null>(null);
-  const waveformRef = useRef<HTMLDivElement | null>(null);
   const ownedObjectUrlRef = useRef<string | undefined>(undefined);
   const loadedSourceRef = useRef<string | undefined>(undefined);
   const decryptedBytesRef = useRef<Uint8Array | undefined>(undefined);
@@ -291,10 +396,11 @@ export const VoiceMessagePlayer = ({
   const syncRevisionRef = useRef(syncRevision);
   const lastHandledRevisionRef = useRef(syncRevision);
 
-  const [status, setStatus] = useState<PlaybackStatus>('idle');
   const [currentTimeMs, setCurrentTimeMs] = useState(0);
   const [durationMs, setDurationMs] = useState(vocale.durationMs);
-  const [playbackRateIndex, setPlaybackRateIndex] = useState(0);
+  const [playbackRateIndex, setPlaybackRateIndex] = useState(
+    request?.rateIndex ?? 0,
+  );
   const [errorMessage, setErrorMessage] = useState<string | undefined>(
     undefined,
   );
@@ -415,9 +521,7 @@ export const VoiceMessagePlayer = ({
   );
 
   const seekFromClientX = useCallback(
-    (clientX: number) => {
-      const track = waveformRef.current;
-      if (!track) return;
+    (track: HTMLDivElement, clientX: number) => {
       const rect = track.getBoundingClientRect();
       if (rect.width <= 0) return;
       const ratio = clampNumber((clientX - rect.left) / rect.width, 0, 1);
@@ -435,7 +539,7 @@ export const VoiceMessagePlayer = ({
         loadedSourceRef.current = localBlobUrl;
         return localBlobUrl;
       }
-      const bytes = await loadAudioBytesRef.current(vocale);
+      const bytes = await loadAudioBytesRef.current(vocale, scopeId);
       if (!mountedRef.current || loadTokenRef.current !== token) {
         throw new DOMException('Riproduzione annullata.', 'AbortError');
       }
@@ -453,7 +557,7 @@ export const VoiceMessagePlayer = ({
       loadedSourceRef.current = objectUrl;
       return objectUrl;
     },
-    [localBlobUrl, revokeOwnedObjectUrl, vocale],
+    [localBlobUrl, revokeOwnedObjectUrl, scopeId, vocale],
   );
 
   const startPlayback = useCallback(
@@ -513,7 +617,7 @@ export const VoiceMessagePlayer = ({
         notifyVoicePlayerStarted(playerId);
         await audio.play();
         if (mountedRef.current && loadTokenRef.current === token) {
-          setStatus('playing');
+          playbackStarted();
         }
       } catch (error) {
         const isAbortError =
@@ -599,6 +703,7 @@ export const VoiceMessagePlayer = ({
     [
       effectiveScopeId,
       ensureAudioSource,
+      playbackStarted,
       hasLinkedDevices,
       playerId,
       revokeOwnedObjectUrl,
@@ -615,7 +720,29 @@ export const VoiceMessagePlayer = ({
     }
   }, [startPlayback, syncRevision]);
 
+  const startRef = useRef(startPlayback);
+  useEffect(() => {
+    startRef.current = startPlayback;
+  }, [startPlayback]);
+
+  useEffect(() => {
+    if (!request) return;
+    let cancelled = false;
+    queueMicrotask(() => {
+      if (cancelled) return;
+      if (request.seekMs > 0) pendingSeekMsRef.current = request.seekMs;
+      void startRef.current(true);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [request]);
+
   const handleTogglePlay = async () => {
+    if (activate) {
+      activate(currentTimeMs, playbackRateIndex);
+      return;
+    }
     const audio = audioRef.current;
     if (!audio || status === 'loading' || status === 'syncing') return;
 
@@ -682,6 +809,7 @@ export const VoiceMessagePlayer = ({
   };
 
   const handleAudioEnded = () => {
+    close?.();
     endedNeedsResetRef.current = true;
     setCurrentTimeMs(0);
     setStatus('idle');
@@ -710,7 +838,7 @@ export const VoiceMessagePlayer = ({
               const response = await fetch(localBlobUrl);
               sourceBytes = new Uint8Array(await response.arrayBuffer());
             } else {
-              sourceBytes = await loadAudioBytesRef.current(vocale);
+              sourceBytes = await loadAudioBytesRef.current(vocale, scopeId);
             }
           }
           if (!mountedRef.current || loadTokenRef.current !== token) return;
@@ -730,7 +858,7 @@ export const VoiceMessagePlayer = ({
           notifyVoicePlayerStarted(playerId);
           await audio.play();
           if (mountedRef.current && loadTokenRef.current === token) {
-            setStatus('playing');
+            playbackStarted();
           }
         } catch (error) {
           if (!mountedRef.current || loadTokenRef.current !== token) return;
@@ -759,14 +887,14 @@ export const VoiceMessagePlayer = ({
     } catch {
       // Ignore synthetic pointer capture failures.
     }
-    seekFromClientX(event.clientX);
+    seekFromClientX(event.currentTarget, event.clientX);
   };
 
   const handleWaveformPointerMove = (
     event: ReactPointerEvent<HTMLDivElement>,
   ) => {
     if (draggingPointerIdRef.current !== event.pointerId) return;
-    seekFromClientX(event.clientX);
+    seekFromClientX(event.currentTarget, event.clientX);
   };
 
   const handleWaveformPointerUp = (
@@ -822,18 +950,21 @@ export const VoiceMessagePlayer = ({
   const playerClassName =
     direction === 'inviato' ? 'voice-player outgoing' : 'voice-player incoming';
 
-  return (
+  const audio = activate ? null : (
+    <audio
+      data-voice-playback=""
+      ref={audioRef}
+      preload="none"
+      onLoadedMetadata={handleLoadedMetadata}
+      onDurationChange={handleDurationChange}
+      onTimeUpdate={handleTimeUpdate}
+      onPause={handleAudioPause}
+      onEnded={handleAudioEnded}
+      onError={handleAudioError}
+    />
+  );
+  const controls = (
     <div className={playerClassName} data-state={status}>
-      <audio
-        ref={audioRef}
-        preload="none"
-        onLoadedMetadata={handleLoadedMetadata}
-        onDurationChange={handleDurationChange}
-        onTimeUpdate={handleTimeUpdate}
-        onPause={handleAudioPause}
-        onEnded={handleAudioEnded}
-        onError={handleAudioError}
-      />
       <Button
         type="button"
         variant="primary"
@@ -854,7 +985,6 @@ export const VoiceMessagePlayer = ({
       </Button>
       <div className="voice-player-body">
         <div
-          ref={waveformRef}
           className="voice-player-waveform"
           role="slider"
           tabIndex={0}
@@ -885,6 +1015,14 @@ export const VoiceMessagePlayer = ({
         </div>
         <div className="voice-player-footer">
           <span className="voice-player-time">
+            {showUnheard && (
+              <span
+                className="voice-unheard"
+                role="img"
+                aria-label="Vocale non ascoltato"
+                title="Vocale non ascoltato"
+              />
+            )}
             {formatVoiceDuration(currentTimeMs)} /{' '}
             {formatVoiceDuration(effectiveDurationMs)}
           </span>
@@ -909,5 +1047,32 @@ export const VoiceMessagePlayer = ({
         )}
       </div>
     </div>
+  );
+  if (!request)
+    return (
+      <>
+        {audio}
+        {controls}
+      </>
+    );
+  return (
+    <>
+      {audio}
+      {targets?.length ? (
+        targets.map(target => createPortal(controls, target.node, target.id))
+      ) : (
+        <section className="voice-mini-player" aria-label="Lettore vocale">
+          {controls}
+          <Button
+            type="button"
+            className="voice-mini-close"
+            variant="ghost"
+            aria-label="Chiudi lettore vocale"
+            onClick={close}>
+            <X size={18} aria-hidden="true" />
+          </Button>
+        </section>
+      )}
+    </>
   );
 };

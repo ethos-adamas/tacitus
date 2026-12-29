@@ -1,3 +1,4 @@
+mod attachment_blocks;
 mod coda_offline;
 mod dispositivi;
 mod gruppi;
@@ -58,6 +59,7 @@ pub enum ErroreStorage {
     Io(std::io::Error),
     QueueFull { expired_cleaned: usize },
     VoiceStoreFull,
+    AttachmentStoreFull,
     PayloadTooLarge,
     InvalidData,
     LockAvvelenato,
@@ -71,6 +73,7 @@ impl PartialEq for ErroreStorage {
             }
             (Self::PayloadTooLarge, Self::PayloadTooLarge)
             | (Self::VoiceStoreFull, Self::VoiceStoreFull)
+            | (Self::AttachmentStoreFull, Self::AttachmentStoreFull)
             | (Self::InvalidData, Self::InvalidData)
             | (Self::LockAvvelenato, Self::LockAvvelenato) => true,
             (Self::Sqlite(a), Self::Sqlite(b)) => a == b,
@@ -87,6 +90,7 @@ impl fmt::Display for ErroreStorage {
             Self::Io(err) => write!(formatter, "errore I/O storage: {err}"),
             Self::QueueFull { .. } => formatter.write_str("coda offline piena"),
             Self::VoiceStoreFull => formatter.write_str("archivio vocali pieno"),
+            Self::AttachmentStoreFull => formatter.write_str("archivio allegati pieno"),
             Self::PayloadTooLarge => formatter.write_str("payload offline troppo grande"),
             Self::InvalidData => formatter.write_str("dati storage non validi"),
             Self::LockAvvelenato => formatter.write_str("lock sqlite avvelenato"),
@@ -334,6 +338,10 @@ impl SqliteStore {
         )?;
         tx.execute(
             "DELETE FROM voice_blobs WHERE expires_at <= ?1",
+            params![now],
+        )?;
+        tx.execute(
+            "DELETE FROM attachment_blocks WHERE expires_at <= ?1",
             params![now],
         )?;
         tx.execute(

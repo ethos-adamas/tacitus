@@ -636,6 +636,7 @@ fn legacy_migration_backfills_sender_and_group_columns_and_indexed_deletes_work(
         })
         .unwrap();
         let grp_inv_gid1 = serde_json::to_string(&FrameServer::InvitoGruppoRicevuto {
+            founder_id: None,
             v: VERSIONE_PROTOCOLLO,
             group_id: gid1.to_string(),
             group_name: "GruppoUno".to_owned(),
@@ -1001,6 +1002,7 @@ fn tutti_gli_undici_eventi_offline_roundtrip_via_frame_server_e_archivio_push_po
             corpo: CorpoCifrato::new("pw-body").unwrap(),
         },
         EventoSessione::InvitoGruppoRicevuto {
+            fondatore_id: None,
             group_id: gid.clone(),
             nome,
             creatore_id: alice.clone(),
@@ -2379,5 +2381,214 @@ fn salva_dispositivo_collegato_sqlite_impedisce_rollback_epoca_e_chiave_pubblica
             .dispositivi_collegati
             .iter()
             .any(|(tid, c)| tid == &alice && c.device_id == dev && c.epoch == 3)
+    );
+}
+
+#[test]
+fn riapertura_verifica_le_deleghe_senza_sostituire_i_certificati_esistenti() {
+    use crate::domain::gruppi::{AzioneRuolo, CambioRuolo, ModificaRuolo};
+    use tacitus_protocol::IdentityDocument;
+    // Given: un gruppo V5 già persistito con i certificati originali.
+    let store = SqliteStore::in_memory().unwrap();
+    let gid = GroupId::from_bytes([0x10; 16]);
+    let key = HybridSigningKey::from_parts([0x11; 32], [0x21; 32]).unwrap();
+    let key_b = HybridSigningKey::from_parts([0x12; 32], [0x22; 32]).unwrap();
+    let alice = IdentityDocument::new("alice_main", key.public_key().unwrap()).unwrap();
+    let bob = IdentityDocument::new("bob", key_b.public_key().unwrap()).unwrap();
+    let owner = TacitusId::from_bytes(*alice.id());
+    let target = TacitusId::from_bytes(*bob.id());
+    store
+        .salva_gruppo_completo(
+            &gid,
+            &NomeGruppo::parse("Core Team").unwrap(),
+            &owner,
+            Some(alice.nickname()),
+            1,
+        )
+        .unwrap();
+    for doc in [&alice, &bob] {
+        let id = TacitusId::from_bytes(*doc.id());
+        let nickname = doc.nickname();
+        store
+            .salva_meta_identita_completa(
+                &id,
+                nickname,
+                nickname,
+                doc.public_key(),
+                &["offline_delivery".to_owned()],
+                1,
+            )
+            .unwrap();
+        let payload = tacitus_protocol::group_member_payload(
+            &gid.as_bytes(),
+            alice.id(),
+            doc.id(),
+            1,
+            "Core Team",
+        )
+        .unwrap();
+        store
+            .salva_membro_gruppo(
+                &gid,
+                &MembroGruppoPersistito {
+                    tacitus_id: id,
+                    nickname: nickname.to_owned(),
+                    epoca: 1,
+                    firma: key.sign(&payload).unwrap(),
+                },
+                1,
+            )
+            .unwrap();
+    }
+    let payload = format!(
+        "tacitus/group-role/v5\0{gid}\0{owner}\0{target}\0promote\0{}\0{}",
+        1, 1
+    );
+    let firma = key.sign(payload.as_bytes()).unwrap();
+
+    let cambio = CambioRuolo {
+        modifica: ModificaRuolo {
+            destinatario: target,
+            azione: AzioneRuolo::Promuovi,
+            epoca_membro: 1,
+            revisione: 1,
+            firma,
+        },
+        proprietario: owner.clone(),
+        nickname_proprietario: alice.nickname().to_owned(),
+        chiave_proprietario: alice.public_key().to_vec(),
+        nickname_destinatario: bob.nickname().to_owned(),
+        chiave_destinatario: bob.public_key().to_vec(),
+    };
+    // When
+    store.salva_cambio_ruolo(&gid, &cambio).unwrap();
+    let (stato, _) = store.carica_stato(2).unwrap();
+    // Then
+    assert_eq!(stato.gruppi[0].creatore_id, owner);
+    assert_eq!(stato.gruppi[0].membri.len(), 2);
+    assert_eq!(stato.gruppi[0].ruoli, vec![cambio.clone()]);
+    assert!(store.salva_cambio_ruolo(&gid, &cambio).is_err());
+
+    // When: la revisione resta coerente, ma la firma non copre l'azione letta dal disco.
+    store
+        .lock_writer()
+        .unwrap()
+        .execute(
+            "UPDATE group_role_changes SET action = 'transfer' WHERE group_id = ?1",
+            [gid.as_str()],
+        )
+        .unwrap();
+    // Then: al riavvio è obbligatorio verificare di nuovo la firma.
+    assert!(store.carica_stato(3).is_err());
+}
+
+#[test]
+fn ruoli_e_inviti_in_coda_sono_aggiornati_nella_stessa_transazione() {
+    use crate::domain::gruppi::{AzioneRuolo, CambioRuolo, ModificaRuolo};
+    // Given: Alice e Bob hanno inviti in attesa, anche in un secondo gruppo.
+    let store = SqliteStore::in_memory().unwrap();
+    let gid = GroupId::from_bytes([1; 16]);
+    let altro = GroupId::from_bytes([2; 16]);
+    let alice = TacitusId::from_bytes([3; 16]);
+    let bob = TacitusId::from_bytes([4; 16]);
+    let carol = TacitusId::from_bytes([5; 16]);
+    let dave = TacitusId::from_bytes([6; 16]);
+    let nome = NomeGruppo::parse("Studio").unwrap();
+    for (group_id, issuer, target) in [
+        (&gid, &alice, &carol),
+        (&gid, &bob, &dave),
+        (&altro, &alice, &carol),
+    ] {
+        store
+            .salva_gruppo_completo(group_id, &nome, &alice, Some("alice"), 1)
+            .unwrap();
+        let invito = InvitoGruppoPersistito {
+            group_id: group_id.clone(),
+            nome: nome.clone(),
+            creatore_id: issuer.clone(),
+            creatore_nickname: "inviter".to_owned(),
+            creatore_identity_nickname: "inviter".to_owned(),
+            creatore_chiave_pubblica: fake_hybrid_pk(1),
+            destinatario: target.clone(),
+            epoca: 1,
+            firma: fake_hybrid_sig(2),
+        };
+        store.salva_invito_gruppo(&invito, 1).unwrap();
+        store
+            .accoda_offline_dispositivo(
+                target,
+                None,
+                &EventoSessione::InvitoGruppoRicevuto {
+                    group_id: invito.group_id,
+                    nome: invito.nome,
+                    creatore_id: invito.creatore_id,
+                    fondatore_id: None,
+                    creatore_nickname: invito.creatore_nickname,
+                    creatore_identity_nickname: Some(invito.creatore_identity_nickname),
+                    creatore_chiave_pubblica: invito.creatore_chiave_pubblica,
+                    epoca: invito.epoca,
+                    firma: invito.firma,
+                },
+                1,
+            )
+            .unwrap();
+    }
+    let cambio = CambioRuolo {
+        modifica: ModificaRuolo {
+            destinatario: bob.clone(),
+            azione: AzioneRuolo::Trasferisci,
+            epoca_membro: 1,
+            revisione: 1,
+            firma: fake_hybrid_sig(3),
+        },
+        proprietario: alice.clone(),
+        nickname_proprietario: "alice".to_owned(),
+        chiave_proprietario: fake_hybrid_pk(1),
+        nickname_destinatario: "bob".to_owned(),
+        chiave_destinatario: fake_hybrid_pk(2),
+    };
+    let contatori = || {
+        store.lock_writer().unwrap().query_row(
+            "SELECT (SELECT COUNT(*) FROM group_role_changes), (SELECT COUNT(*) FROM group_invites), (SELECT COUNT(*) FROM offline_queue)",
+            [], |r| Ok((r.get::<_,i64>(0)?, r.get::<_,i64>(1)?, r.get::<_,i64>(2)?))
+        ).unwrap()
+    };
+    // When: un errore in fase di cancellazione impedisce di salvare il trasferimento.
+    store.lock_writer().unwrap().execute_batch(
+        "CREATE TRIGGER simula_errore BEFORE DELETE ON group_invites BEGIN SELECT RAISE(ABORT, 'errore'); END;"
+    ).unwrap();
+    assert!(store.salva_cambio_ruolo(&gid, &cambio).is_err());
+    assert_eq!(contatori(), (0, 3, 3));
+    store
+        .lock_writer()
+        .unwrap()
+        .execute_batch("DROP TRIGGER simula_errore;")
+        .unwrap();
+    // Then: al nuovo tentativo vengono eliminati solo gli inviti di Alice nel gruppo trasferito.
+    let rimossi = store.salva_cambio_ruolo(&gid, &cambio).unwrap();
+    assert_eq!(rimossi, vec![carol.clone()]);
+    assert_eq!(contatori(), (1, 2, 2));
+    assert!(
+        store
+            .drena_coda_gruppo_dispositivo(&carol, None, &gid, 2)
+            .unwrap()
+            .0
+            .is_empty()
+    );
+    assert_eq!(
+        store
+            .drena_coda_gruppo_dispositivo(&carol, None, &altro, 2)
+            .unwrap()
+            .0
+            .len(),
+        1
+    );
+    assert_eq!(
+        store
+            .drena_coda_gruppo_dispositivo(&dave, None, &gid, 2)
+            .unwrap()
+            .0
+            .len(),
+        1
     );
 }

@@ -40,6 +40,7 @@ import {
   type MessaggioFissato,
 } from '../../../domain/messaggi';
 import type { ConsensoFoto } from '../../../domain/persistenza';
+import { parseMessaggioSalvato } from '../../../domain/messaggiSalvati';
 import type { SceltaTema } from '../../../domain/preferenze';
 import {
   parseNicknameLocale,
@@ -84,6 +85,14 @@ export const MAX_SYNC_ALBUM_PACKED_BYTES =
   4 + SYNC_ALBUM_MAX_IMAGES * (4 + SYNC_ALBUM_MAX_IMAGE_BYTES);
 
 export type DeviceSyncEnvelope =
+  | {
+      kind: 'sync.asset_check';
+      requestId: string;
+      assetKind: SyncedAssetKind;
+      scopeId: string;
+      assetId: string;
+    }
+  | { kind: 'sync.asset_status'; requestId: string; available: boolean }
   | { kind: 'sync.vector'; vector: VettoreStatoSync }
   | { kind: 'sync.delta'; entries: EventoLogSync[] }
   | { kind: 'sync.snapshot_request' }
@@ -450,7 +459,10 @@ const parseGroupCertificatePayload = (
   ) {
     return undefined;
   }
+  const fondatoreId = tryParseTacitusId(value.fondatoreId);
+  if (value.fondatoreId !== undefined && !fondatoreId) return undefined;
   return {
+    ...(fondatoreId ? { fondatoreId } : {}),
     creatoreNickname: value.creatoreNickname,
     ...(value.creatoreIdentityNickname !== undefined
       ? { creatoreIdentityNickname: value.creatoreIdentityNickname }
@@ -611,7 +623,7 @@ const parseSyncOperation = (value: unknown): OperazioneSync | undefined => {
       return { kind: 'messaggio.gruppo', groupId, messaggio };
     }
     case 'messaggio.salvato': {
-      const messaggio = parseMessaggio(value.messaggio);
+      const messaggio = parseMessaggioSalvato(value.messaggio);
       if (!messaggio) return undefined;
       return { kind: 'messaggio.salvato', messaggio };
     }
@@ -975,11 +987,14 @@ const parseSyncLogEntry = (value: unknown): EventoLogSync | undefined => {
   };
 };
 
-const parseMessaggioArray = (value: unknown): Messaggio[] | undefined => {
+const parseMessaggioArray = (
+  value: unknown,
+  parse = parseMessaggio,
+): Messaggio[] | undefined => {
   if (!Array.isArray(value)) return undefined;
   const items: Messaggio[] = [];
   for (const item of value) {
-    const parsed = parseMessaggio(item);
+    const parsed = parse(item);
     if (!parsed) return undefined;
     items.push(parsed);
   }
@@ -1321,7 +1336,10 @@ export const parseDecryptedEnvelope = (
       };
     }
     case 'sync.snapshot_saved': {
-      const messaggi = parseMessaggioArray(value.messaggi);
+      const messaggi = parseMessaggioArray(
+        value.messaggi,
+        parseMessaggioSalvato,
+      );
       if (!messaggi) return undefined;
       let messaggiFissati: MessaggioFissato[] | undefined;
       if (value.messaggiFissati !== undefined) {
@@ -1369,6 +1387,20 @@ export const parseDecryptedEnvelope = (
         ...(value.fileName !== undefined ? { fileName: value.fileName } : {}),
       };
     }
+    case 'sync.asset_status': {
+      if (
+        typeof value.requestId !== 'string' ||
+        !SAFE_TRANSFER_ID_RE.test(value.requestId) ||
+        typeof value.available !== 'boolean'
+      )
+        return undefined;
+      return {
+        kind: value.kind,
+        requestId: value.requestId,
+        available: value.available,
+      };
+    }
+    case 'sync.asset_check':
     case 'sync.asset_request': {
       if (!isSyncedAssetKind(value.assetKind)) return undefined;
       const scopeId = tryParseAssetScopeId(value.scopeId);
@@ -1379,12 +1411,19 @@ export const parseDecryptedEnvelope = (
       ) {
         return undefined;
       }
-      return {
-        kind: 'sync.asset_request',
+      const asset = {
         assetKind: value.assetKind,
         scopeId,
         assetId: value.assetId,
       };
+      if (value.kind === 'sync.asset_request')
+        return { kind: value.kind, ...asset };
+      if (
+        typeof value.requestId !== 'string' ||
+        !SAFE_TRANSFER_ID_RE.test(value.requestId)
+      )
+        return undefined;
+      return { kind: value.kind, requestId: value.requestId, ...asset };
     }
     case 'sync.asset_meta': {
       if (!isSyncedAssetKind(value.assetKind)) return undefined;
@@ -1505,7 +1544,10 @@ export const parseDecryptedEnvelope = (
       };
     }
     case 'sync.migration_saved': {
-      const messaggi = parseMessaggioArray(value.messaggi);
+      const messaggi = parseMessaggioArray(
+        value.messaggi,
+        parseMessaggioSalvato,
+      );
       return messaggi ? { kind: 'sync.migration_saved', messaggi } : undefined;
     }
     case 'sync.migration_done': {

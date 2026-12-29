@@ -1,3 +1,4 @@
+import { preferenzeChatCaricate } from '../store/preferenzeChatSlice';
 import { useEffect } from 'react';
 import type { GroupId, Gruppo } from '../../domain/gruppi';
 import {
@@ -106,6 +107,8 @@ const hydratePersistedState = async (
   dispatch(dispositivoLocaleImpostato(identity.deviceId!));
   if (persisted) {
     if (persisted.album) dispatch(preferenzeAlbumCaricate(persisted.album));
+    if (persisted.preferenzeChat)
+      dispatch(preferenzeChatCaricate(persisted.preferenzeChat));
     if (persisted.chatArchiviate) {
       dispatch(chatArchiviateCaricate(persisted.chatArchiviate));
     }

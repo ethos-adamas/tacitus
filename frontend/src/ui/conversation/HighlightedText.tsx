@@ -1,3 +1,4 @@
+import { extractLinkRanges } from './messageLinks';
 import { Fragment, type ReactNode } from 'react';
 import type { SearchMatchRange } from '../../infrastructure/search/messageSearchIndex';
 
@@ -5,6 +6,7 @@ type HighlightedTextProps = {
   text: string;
   ranges?: readonly SearchMatchRange[];
   linkify?: boolean;
+  formatted?: boolean;
   mentionNicknames?: readonly string[] | ReadonlySet<string>;
   selfNickname?: string;
 };
@@ -12,66 +14,6 @@ type HighlightedTextProps = {
 type InlineToken =
   | Readonly<{ kind: 'link'; start: number; end: number; href: string }>
   | Readonly<{ kind: 'mention'; start: number; end: number; isSelf: boolean }>;
-
-const URL_CANDIDATE_PATTERN =
-  /(?:https?:\/\/|(?<![\w@./-])www\.)[^\s<>"{}|\\^`[\]]+/gi;
-const TRAILING_PUNCTUATION = /[.,!?;:'"]$/;
-
-const trimTrailingPunctuation = (raw: string): string => {
-  let value = raw;
-  while (value.length > 0) {
-    if (TRAILING_PUNCTUATION.test(value)) {
-      value = value.slice(0, -1);
-      continue;
-    }
-    const last = value[value.length - 1];
-    if (last === ')') {
-      const opens = (value.match(/\(/g) ?? []).length;
-      const closes = (value.match(/\)/g) ?? []).length;
-      if (closes > opens) {
-        value = value.slice(0, -1);
-        continue;
-      }
-    }
-    break;
-  }
-  return value;
-};
-
-const toSafeHref = (raw: string): string | undefined => {
-  const withScheme = /^https?:\/\//i.test(raw) ? raw : `https://${raw}`;
-  try {
-    const parsed = new URL(withScheme);
-    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
-      return undefined;
-    }
-    if (!parsed.hostname.includes('.') && parsed.hostname !== 'localhost') {
-      return undefined;
-    }
-    return parsed.href;
-  } catch {
-    return undefined;
-  }
-};
-
-const extractLinkRanges = (text: string): InlineToken[] => {
-  const links: InlineToken[] = [];
-  URL_CANDIDATE_PATTERN.lastIndex = 0;
-  let match: RegExpExecArray | null;
-  while ((match = URL_CANDIDATE_PATTERN.exec(text)) !== null) {
-    const raw = trimTrailingPunctuation(match[0]);
-    if (!raw) continue;
-    const href = toSafeHref(raw);
-    if (!href) continue;
-    links.push({
-      kind: 'link',
-      start: match.index,
-      end: match.index + raw.length,
-      href,
-    });
-  }
-  return links;
-};
 
 const MENTION_RENDER_PATTERN = /(^|[\s([{"'`])(@([a-zA-Z0-9._-]{1,24}))\b/g;
 
@@ -155,7 +97,7 @@ const renderHighlightedSlice = (
   return nodes;
 };
 
-const HighlightedText = ({
+const PlainText = ({
   linkify = true,
   mentionNicknames,
   ranges,
@@ -218,6 +160,54 @@ const HighlightedText = ({
       </Fragment>,
     );
   }
+  return <>{nodes}</>;
+};
+
+// Keep the source text (and search offsets) identical on older clients.
+// Only recognized spans become React elements. Raw HTML always remains text.
+const HighlightedText = ({ formatted, ...props }: HighlightedTextProps) => {
+  const { text, ranges } = props;
+  if (!formatted) return <PlainText {...props} />;
+  const nodes: ReactNode[] = [];
+  let cursor = 0;
+  const slice = (start: number, end: number, code = false) => {
+    const matches = ranges
+      ?.filter(r => r.start < end && r.end > start)
+      .map(r => ({
+        start: Math.max(0, r.start - start),
+        end: Math.min(end, r.end) - start,
+      }));
+    const value = text.slice(start, end);
+    return code ? (
+      renderHighlightedSlice(value, 0, value.length, matches)
+    ) : (
+      <PlainText key={start} {...props} text={value} ranges={matches} />
+    );
+  };
+  for (const match of text.matchAll(
+    /(^|[\s(])([*][*]|~~|_|`)([^\s\n](?:[^\n]*?[^\s\n])?)\2(?=$|[\s.,!?:;)])/g,
+  )) {
+    const marker = match[2];
+    const start = match.index + match[1].length;
+    if (start > cursor) nodes.push(slice(cursor, start));
+    const Tag =
+      marker === '**'
+        ? 'strong'
+        : marker === '_'
+          ? 'em'
+          : marker === '~~'
+            ? 's'
+            : 'code';
+    const from = start + marker.length;
+    nodes.push(
+      <Tag key={start}>
+        {slice(from, from + match[3].length, Tag === 'code')}
+      </Tag>,
+    );
+    cursor = from + match[3].length + marker.length;
+  }
+  if (!nodes.length) return <PlainText {...props} />;
+  if (cursor < text.length) nodes.push(slice(cursor, text.length));
   return <>{nodes}</>;
 };
 

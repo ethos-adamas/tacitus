@@ -22,6 +22,12 @@ struct EsitoDrenaggioCoda {
     inviti_drenati: HashSet<(GroupId, u64)>,
 }
 
+fn supporta_allegati_asincroni(features: &[String]) -> bool {
+    features
+        .iter()
+        .any(|feature| feature == "async_attachments")
+}
+
 impl Relay {
     pub(super) fn normalizza_evento_accodato(&self, mut evento: EventoSessione) -> EventoSessione {
         if let EventoSessione::InvitoGruppoRicevuto {
@@ -98,6 +104,12 @@ impl Relay {
         }
 
         let meta_sqlite = self.leggi_meta_identita_cached(&tacitus_id);
+        let supporto_precedente = self
+            .identita
+            .get(&tacitus_id)
+            .map(|runtime| &runtime.features)
+            .or_else(|| meta_sqlite.as_ref().map(|meta| &meta.features))
+            .is_some_and(|features| supporta_allegati_asincroni(features));
         if !self.identita.contains_key(&tacitus_id)
             && let Some(ref meta) = meta_sqlite
             && meta.public_key.as_ref().is_some_and(|pk| {
@@ -305,7 +317,8 @@ impl Relay {
                 blocked_ids,
             },
         });
-        eventi.extend(self.snapshot_relazioni(&tacitus_id, &sessione, true));
+        let notifica = self.notifica_rientro(&tacitus_id, supporto_precedente);
+        eventi.extend(self.snapshot_relazioni(&tacitus_id, &sessione, notifica));
         eventi.extend(self.snapshot_richieste_contatto(&tacitus_id, &sessione, ora));
         if dev_ha_offline {
             let drenaggio = match self.drena_coda_dispositivo_o_rollback(
@@ -420,8 +433,13 @@ impl Relay {
             return (Err(ErroreRelay::ServizioNonDisponibile), esito_coda);
         }
 
-        if !self.identita.contains_key(&tacitus_id) {
+        let supporto_precedente = if let Some(runtime) = self.identita.get(&tacitus_id) {
+            supporta_allegati_asincroni(&runtime.features)
+        } else {
             let meta = self.leggi_meta_identita_cached(&tacitus_id);
+            let precedente = meta
+                .as_ref()
+                .is_some_and(|m| supporta_allegati_asincroni(&m.features));
             let (display_nick, id_nick, nick_ts, id_pk, stored_features) = match meta {
                 Some(m) => (
                     m.nickname,
@@ -460,7 +478,8 @@ impl Relay {
                     features: stored_features,
                 },
             );
-        }
+            precedente
+        };
 
         let mut eventi = Vec::new();
         self.sostituisci_sessione_dispositivo(&tacitus_id, &device_id, false, &mut eventi);
@@ -527,7 +546,12 @@ impl Relay {
                 blocked_ids,
             },
         });
-        eventi.extend(self.snapshot_relazioni(&tacitus_id, &sessione, notify_peers));
+        let notifica = if notify_peers {
+            self.notifica_rientro(&tacitus_id, supporto_precedente)
+        } else {
+            None
+        };
+        eventi.extend(self.snapshot_relazioni(&tacitus_id, &sessione, notifica));
         eventi.extend(self.snapshot_richieste_contatto(&tacitus_id, &sessione, ora));
 
         let inviti_gia_drenati = if dev_ha_offline && notify_peers {
@@ -778,11 +802,39 @@ impl Relay {
         eventi
     }
 
+    fn notifica_rientro(
+        &self,
+        identita: &TacitusId,
+        supporto_allegati_precedente: bool,
+    ) -> Option<EventoSessione> {
+        let runtime = self.identita.get(identita)?;
+        let devices = runtime.device_ids_ordinati();
+        // La sola presenza non aggiorna le capacità dei Contatti già connessi.
+        // Lo snapshot contiene anche la presenza e sostituisce la notifica ordinaria.
+        Some(
+            if supporto_allegati_precedente != supporta_allegati_asincroni(&runtime.features) {
+                EventoSessione::RelazioneStabilita {
+                    tacitus_id: identita.clone(),
+                    nickname: runtime.identita.nickname().to_owned(),
+                    presenza: Presenza::Online,
+                    peer_features: runtime.features.clone(),
+                    devices,
+                }
+            } else {
+                EventoSessione::PresenzaCambiata {
+                    tacitus_id: identita.clone(),
+                    presenza: Presenza::Online,
+                    devices,
+                }
+            },
+        )
+    }
+
     fn snapshot_relazioni(
         &self,
         identita: &TacitusId,
         sessione: &SessionId,
-        notifica_presenza_peer: bool,
+        notifica_peer: Option<EventoSessione>,
     ) -> Vec<EventoRelay> {
         let mut peers: Vec<&TacitusId> = self
             .relazioni_per_identita
@@ -790,7 +842,6 @@ impl Relay {
             .map(|set| set.iter().collect())
             .unwrap_or_default();
         peers.sort();
-        let own_devices = self.dispositivi_online_identita(identita);
         let mut eventi = Vec::new();
         for altra_id in peers {
             if let Some(altra) = self.identita.get(altra_id) {
@@ -804,15 +855,11 @@ impl Relay {
                         devices: altra.device_ids_ordinati(),
                     },
                 });
-                if notifica_presenza_peer {
+                if let Some(notifica) = &notifica_peer {
                     for altra_sessione in altra.tutte_sessioni() {
                         eventi.push(EventoRelay::Consegna {
                             sessione: altra_sessione,
-                            evento: EventoSessione::PresenzaCambiata {
-                                tacitus_id: identita.clone(),
-                                presenza: Presenza::Online,
-                                devices: own_devices.clone(),
-                            },
+                            evento: notifica.clone(),
                         });
                     }
                 }

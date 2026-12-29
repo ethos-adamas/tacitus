@@ -147,7 +147,9 @@ const GroupReactionPill = ({
                   </div>
                   <ul className="reaction-details-authors">
                     {group.reactorIds.map(id => (
-                      <li key={id}>{resolveAuthorName(id)}</li>
+                      <li data-private key={id}>
+                        {resolveAuthorName(id)}
+                      </li>
                     ))}
                   </ul>
                 </div>

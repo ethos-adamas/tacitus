@@ -6,7 +6,8 @@ metadata:
   annotations:
     cert-manager.io/cluster-issuer: letsencrypt-production
     traefik.ingress.kubernetes.io/router.entrypoints: websecure
-    # Allow encrypted voice uploads up to 2 MiB and device sync uploads up to 5 MiB.
+    # /ws and /api forward GET/PUT attachment blocks up to 1 MiB,
+    # voice uploads up to 2 MiB and device sync uploads up to 5 MiB.
     # For ingress-nginx, the equivalent request body limit is
     # nginx.ingress.kubernetes.io/proxy-body-size: "5m"
 spec:

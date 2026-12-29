@@ -2,6 +2,7 @@ import { useCallback } from 'react';
 import type { GroupId } from '../../domain/gruppi';
 import type { TacitusId } from '../../domain/tacitusId';
 import {
+  type AlbumScope,
   aggiungiFoto,
   annullaAnteprima,
   inviaAnteprima,
@@ -15,7 +16,7 @@ import { selectSendingAlbumScopeId } from '../store/selectors';
 export const useAnteprimaAlbum = (
   scopeId: TacitusId | GroupId,
   disabled: boolean,
-  scope: 'contatto' | 'gruppo' = 'contatto',
+  scope: AlbumScope = 'contatto',
 ) => {
   const dispatch = useDispatch();
   const meta = useSelector(state => state.album.anteprime[scopeId]);
@@ -52,9 +53,13 @@ export const useAnteprimaAlbum = (
     [scopeId],
   );
   const onCancel = useCallback(() => annullaAnteprima(scopeId), [scopeId]);
-  const onSend = useCallback(() => {
-    void inviaAnteprima(scopeId, scope);
-  }, [scope, scopeId]);
+  const onSend = useCallback(
+    (caption?: string) => {
+      if (caption === undefined) void inviaAnteprima(scopeId, scope);
+      else void inviaAnteprima(scopeId, scope, caption);
+    },
+    [scope, scopeId],
+  );
 
   return {
     foto,

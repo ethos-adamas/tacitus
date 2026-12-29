@@ -297,3 +297,36 @@ fn parse_revoca_gruppo(wire: RevocaGruppoIngressoWire) -> Result<RevocaGruppo, E
     let firma = decodifica_firma(&wire.revocation_signature)?;
     RevocaGruppo::new(destinatario, wire.epoch, firma).map_err(|_| ErroreFrame::NonValido)
 }
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct AggiornaRuoloGruppoWire {
+    pub(super) v: u8,
+    request_id: String,
+    group_id: String,
+    target_id: String,
+    member_epoch: u64,
+    action: String,
+    revision: usize,
+    signature: String,
+}
+
+pub(super) fn parse_aggiorna_ruolo_gruppo(
+    wire: AggiornaRuoloGruppoWire,
+) -> Result<FrameClient, ErroreFrame> {
+    use crate::domain::gruppi::{MASSIMI_CAMBI_RUOLO, ModificaRuolo};
+    if wire.member_epoch == 0 || !(1..=MASSIMI_CAMBI_RUOLO).contains(&wire.revision) {
+        return Err(ErroreFrame::NonValido);
+    }
+    Ok(FrameClient::AggiornaRuoloGruppo {
+        richiesta: parse_richiesta(wire.request_id)?,
+        group_id: parse_group_id(wire.group_id)?,
+        modifica: ModificaRuolo {
+            destinatario: parse_tacitus_id(wire.target_id)?,
+            azione: wire.action.parse().map_err(|_| ErroreFrame::NonValido)?,
+            epoca_membro: wire.member_epoch,
+            revisione: wire.revision,
+            firma: decodifica_firma(&wire.signature)?,
+        },
+    })
+}

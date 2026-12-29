@@ -143,6 +143,26 @@ describe('AttachmentMenu', () => {
     expect(screen.getByRole('button', { name: 'Inoltra alice' })).toBeDefined();
   });
 
+  it('permette di controllare il video e aggiungere la didascalia prima di inviarlo', () => {
+    // Given
+    vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:clip');
+    vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => {});
+    const onFile = vi.fn();
+    renderAttachmentMenu({ onFile });
+    const file = new File(['clip'], 'prova.mp4', { type: 'video/mp4' });
+    // When
+    fireEvent.change(screen.getByLabelText('Scegli video'), {
+      target: { files: [file] },
+    });
+    expect(onFile).not.toHaveBeenCalled();
+    fireEvent.change(screen.getByLabelText('Didascalia'), {
+      target: { value: 'Da vedere' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'Invia video' }));
+    // Then
+    expect(onFile).toHaveBeenCalledWith(file, 'Da vedere');
+  });
+
   it('omette Contatto quando shareContact non è passato e rispetta photoTitle/fileTitle (Messaggi salvati)', () => {
     // Given
     renderAttachmentMenu({
@@ -156,7 +176,11 @@ describe('AttachmentMenu', () => {
 
     // Then
     const items = screen.getAllByRole('menuitem');
-    expect(items).toHaveLength(2);
+    expect(screen.getByRole('menuitem', { name: 'Video' })).toBeDefined();
+    expect(screen.getByRole('menuitem', { name: 'Fotocamera' })).toBeDefined();
+    expect(
+      screen.getByRole('menuitem', { name: 'Adesivi e GIF' }),
+    ).toBeDefined();
     expect(items[0].getAttribute('title')).toBe('Salva foto');
     expect(items[1].getAttribute('title')).toBe('Salva file');
     expect(

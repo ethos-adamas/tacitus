@@ -1,9 +1,20 @@
+import {
+  allegatiCronologie,
+  allegatiSenzaRiferimenti,
+} from './cronologieLocali';
+import {
+  anteprimaImpostata,
+  muteContattiAggiornato,
+  ultraPrivacyImpostata,
+} from '../store/preferenzeChatSlice';
+import { messaggioAggiornato } from '../store/modifiche';
 import type { GroupId } from '../../domain/gruppi';
 import {
   consensoFotoCambiato,
   ricezioneFotoCambiata,
 } from '../store/albumSlice';
 import {
+  archivioChatImpostato,
   chatArchiviataAlternata,
   chatArchiviateCaricate,
   chatArchiviateSincronizzateApplicate,
@@ -18,6 +29,7 @@ import {
 } from '../store/chatFissateSlice';
 import { isAnyOf } from '@reduxjs/toolkit';
 import {
+  cronologieLocaliEliminate,
   contattoAssociato,
   contattoBloccato,
   contattoRimosso,
@@ -41,6 +53,7 @@ import {
   messaggioInviato,
   messaggioNonInviato,
   messaggioRicevuto,
+  vocaleAscoltato,
   reazioneApplicata,
   reazioneGruppoApplicata,
   relazioneDisattivata,
@@ -49,6 +62,7 @@ import {
   sessioneSicuraAzzerata,
   sessioneSicuraStabilita,
   statoCrittograficoAggiornato,
+  ruoliGruppoApplicati,
   statoGruppoApplicato,
 } from '../store/eventi';
 import {
@@ -240,6 +254,12 @@ export const buildPersistedState = (
       state.chatArchiviate.aggiornatoIl !== undefined);
   return {
     album: state.album.preferenze,
+    ...(state.preferenzeChat &&
+    (state.preferenzeChat.ultraPrivacy ||
+      state.preferenzeChat.anteprimaUltimoMessaggio ||
+      Object.keys(state.preferenzeChat.silenziaContatti).length > 0)
+      ? { preferenzeChat: state.preferenzeChat }
+      : {}),
     ...(hasChatArchiviate
       ? {
           chatArchiviate: {
@@ -328,6 +348,7 @@ const isDraftAction = isAnyOf(
 );
 
 const isFrequentSaveAction = isAnyOf(
+  messaggioAggiornato,
   chatRimossaDaArchivio,
   conversazioneSelezionata,
   deltaSyncRemotoApplicato,
@@ -342,6 +363,7 @@ const isFrequentSaveAction = isAnyOf(
   messaggioInviato,
   messaggioNonInviato,
   messaggioRicevuto,
+  vocaleAscoltato,
   messaggiSalvatiFissatiUniti,
   messaggiSalvatiUniti,
   messaggioFissatoApplicato,
@@ -376,13 +398,14 @@ export const registerPersistenzaListeners = (
   sessioniSicure?: Pick<GestoreSessioniSicure, 'esportaStati'>,
   sessioniGruppo?: Pick<GestoreSessioniGruppo, 'esportaStati'>,
   ports?: Partial<ApplicationPorts>,
-): void => {
+): (() => Promise<boolean>) => {
   const resolvedPorts = resolveApplicationPorts(ports);
   const activeSecureSessions = sessioniSicure ?? resolvedPorts.secureSessions;
   const activeGroupSessions = sessioniGruppo ?? resolvedPorts.groupSessions;
   ensureLifecycleListeners();
   let pendingTimer: ReturnType<typeof setTimeout> | undefined;
   let microtaskScheduled = false;
+  let latestSave = Promise.resolve(false);
   let latestContext:
     | {
         getState: () => RootState;
@@ -401,7 +424,7 @@ export const registerPersistenzaListeners = (
   const commitSave = (
     getState: () => RootState,
     dispatch: (action: ReturnType<typeof erroreMostrato>) => unknown,
-  ): void => {
+  ): Promise<boolean> | undefined => {
     const state = getState();
     if (state.identitaLocale.stato !== 'pronta') return;
     const identity = resolvedPorts.getIdentity();
@@ -412,15 +435,18 @@ export const registerPersistenzaListeners = (
       activeSecureSessions,
       activeGroupSessions,
     );
-    void resolvedPorts.persistence
+    latestSave = resolvedPorts.persistence
       .enqueueStateSave(identity, persisted)
+      .then(() => true)
       .catch(reason => {
         const message =
           reason instanceof DOMException && reason.name === 'QuotaExceededError'
             ? 'Spazio sul dispositivo esaurito. I nuovi dati non sono stati salvati.'
             : 'Salvataggio non riuscito. I nuovi dati non sono stati salvati.';
         dispatch(erroreMostrato(message));
+        return false;
       });
+    return latestSave;
   };
 
   const flushNow = (): void => {
@@ -434,6 +460,35 @@ export const registerPersistenzaListeners = (
   activeFlushPending = flushNow;
 
   startListening({
+    actionCreator: cronologieLocaliEliminate,
+    effect: async ({ payload }, { getOriginalState, getState, dispatch }) => {
+      const identity = resolvedPorts.getIdentity();
+      if (!identity || getState().identitaLocale.stato !== 'pronta') return;
+      clearScheduledSave();
+      const copies = allegatiCronologie(getOriginalState(), payload);
+      if (!(await commitSave(getState, dispatch)) || copies.length === 0)
+        return;
+      try {
+        const { removeLocalCopies } =
+          await import('../../infrastructure/persistence/localStorageUsage');
+        if (
+          resolvedPorts.getIdentity()?.tacitusId !== identity.tacitusId ||
+          getState().identitaLocale.stato !== 'pronta'
+        )
+          return;
+        const unused = allegatiSenzaRiferimenti(getState(), copies);
+        if (unused.length > 0) await removeLocalCopies(identity, unused);
+      } catch {
+        dispatch(
+          erroreMostrato(
+            'Cronologie eliminate. Alcuni allegati sono rimasti sul dispositivo.',
+          ),
+        );
+      }
+    },
+  });
+
+  startListening({
     matcher: isAnyOf(identitaLocaleAssente, identitaLocaleBloccata),
     effect: () => {
       clearScheduledSave();
@@ -444,7 +499,11 @@ export const registerPersistenzaListeners = (
     matcher: isAnyOf(
       consensoFotoCambiato,
       ricezioneFotoCambiata,
+      archivioChatImpostato,
       chatArchiviataAlternata,
+      anteprimaImpostata,
+      muteContattiAggiornato,
+      ultraPrivacyImpostata,
       chatArchiviateCaricate,
       chatArchiviateSincronizzateApplicate,
       chatRimossaDaArchivio,
@@ -502,11 +561,13 @@ export const registerPersistenzaListeners = (
       nicknameLocaleAggiornato,
       nicknameProprioInGruppiAggiornato,
       messaggioGruppoInviato,
+      messaggioAggiornato,
       messaggioGruppoNonInviato,
       messaggioGruppoRicevuto,
       messaggioInviato,
       messaggioNonInviato,
       messaggioRicevuto,
+      vocaleAscoltato,
       messaggiSalvatiCaricati,
       messaggiSalvatiFissatiUniti,
       messaggiSalvatiUniti,
@@ -532,6 +593,7 @@ export const registerPersistenzaListeners = (
       sessioneSicuraAzzerata,
       sessioneSicuraStabilita,
       statoCrittograficoAggiornato,
+      ruoliGruppoApplicati,
       statoGruppoApplicato,
     ),
     effect: (action, { dispatch, getState }) => {
@@ -572,4 +634,11 @@ export const registerPersistenzaListeners = (
       commitSave(readState, dispatch);
     },
   });
+
+  // A transfer can discard its recovery data only once the conversation
+  // referencing the newly stored asset is durable in this store.
+  return () => {
+    flushNow();
+    return latestSave;
+  };
 };

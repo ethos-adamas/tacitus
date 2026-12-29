@@ -15,10 +15,14 @@ const CORE_STYLESHEETS = [
   'src/styles/base.css',
   'src/styles/shell.css',
   'src/styles/conversation.css',
+  'src/styles/polls.css',
   'src/styles/overlays.css',
   'src/styles/voice.css',
   'src/styles/calls.css',
   'src/styles/glass.css',
+  'src/styles/timeline.css',
+  'src/styles/chat-list.css',
+  'src/styles/ultra-privacy.css',
 ] as const;
 
 const EVANGELION_STYLESHEET = 'src/styles/themes/evangelion.css';
@@ -893,7 +897,7 @@ describe('Theme and media layout stability invariants (index.css)', () => {
       /:root\[data-theme='evangelion'\]\s+\.group-tabs\s*\{([^}]+)\}/,
     );
 
-    // Then: index.css importa esattamente gli 8 moduli core e non include evangelion.css
+    // Then: index.css importa esattamente i moduli core e non include evangelion.css
     expect(importedPaths).toEqual([...CORE_STYLESHEETS]);
     expect(manifest).not.toContain('evangelion.css');
 

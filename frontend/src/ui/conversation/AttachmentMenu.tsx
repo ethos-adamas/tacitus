@@ -10,10 +10,24 @@ import {
   type PointerEvent as ReactPointerEvent,
   type RefObject,
 } from 'react';
-import { FileText, ImagePlus, Paperclip, UserPlus } from 'lucide-react';
+import {
+  Camera,
+  Video,
+  Sticker,
+  ChartNoAxesColumn,
+  FileText,
+  ImagePlus,
+  Paperclip,
+  UserPlus,
+} from 'lucide-react';
 import type { GroupId } from '../../domain/gruppi';
 import type { TacitusId } from '../../domain/tacitusId';
 import { Button } from '../kit/Button';
+import { MAX_GROUP_FILE_BYTES, MAX_FILE_BYTES } from '../../domain/messaggi';
+import { CameraCapture } from './CameraCapture';
+import { VideoDraft } from './VideoDraft';
+import { StickerPicker } from './StickerPicker';
+import { PollDialog } from './PollDialog';
 import { ShareContactPicker } from './SharedContactCard';
 
 const HOVER_CLOSE_DELAY_MS = 140;
@@ -33,7 +47,7 @@ type AttachmentMenuProps = {
   onFiles: (files: File[]) => void;
   filesDisabled: boolean;
   fileTitle?: string;
-  onFile: (file: File) => void;
+  onFile: (file: File, caption?: string) => void;
   shareContact?: ShareContactAttachmentConfig;
 };
 
@@ -60,6 +74,9 @@ const AttachmentMenu = ({
 }: AttachmentMenuProps) => {
   const menuId = useId();
   const [open, setOpen] = useState(false);
+  const videoInputRef = useRef<HTMLInputElement>(null);
+  const [media, setMedia] = useState<File | 'camera' | 'stickers'>();
+  const [pollOpen, setPollOpen] = useState(false);
   const [shareOpen, setShareOpen] = useState(false);
   const containerRef = useRef<HTMLDivElement>(null);
   const triggerRef = useRef<HTMLButtonElement>(null);
@@ -330,6 +347,10 @@ const AttachmentMenu = ({
     fileInputRef.current?.click();
   };
 
+  const openPoll = () => {
+    closeMenu();
+    setPollOpen(true);
+  };
   const handleOpenShareContact = () => {
     if (shareDisabled) return;
     closeMenu();
@@ -347,10 +368,32 @@ const AttachmentMenu = ({
     if (files.length) onFiles(files);
   };
 
+  const closeMedia = () => setMedia(undefined);
+  const chooseVideo = () => {
+    closeMenu();
+    videoInputRef.current?.click();
+  };
+  const openCamera = () => {
+    closeMenu();
+    setMedia('camera');
+  };
+  const openStickers = () => {
+    closeMenu();
+    setMedia('stickers');
+  };
+  const capturePhoto = (photos: File[]) => {
+    closeMedia();
+    onFiles(photos);
+  };
+  const chooseSticker = (file: File) => {
+    closeMedia();
+    onFile(file);
+  };
   const handleFileInputChange = (event: ChangeEvent<HTMLInputElement>) => {
     const file = event.target.files?.[0];
     event.target.value = '';
-    if (file) onFile(file);
+    if (file?.type.startsWith('video/')) setMedia(file);
+    else if (file) onFile(file);
   };
 
   return (
@@ -410,6 +453,48 @@ const AttachmentMenu = ({
             <FileText size={18} aria-hidden="true" />
             <span>File</span>
           </Button>
+          <Button
+            variant="ghost"
+            className="attachment-menu-item"
+            role="menuitem"
+            disabled={filesDisabled}
+            aria-label="Video"
+            onClick={chooseVideo}>
+            <Video size={18} />
+            <span>Video</span>
+          </Button>
+          <Button
+            variant="ghost"
+            className="attachment-menu-item"
+            role="menuitem"
+            disabled={photosDisabled || filesDisabled}
+            aria-label="Fotocamera"
+            onClick={openCamera}>
+            <Camera size={18} />
+            <span>Fotocamera</span>
+          </Button>
+          <Button
+            variant="ghost"
+            className="attachment-menu-item"
+            role="menuitem"
+            disabled={filesDisabled}
+            aria-label="Adesivi e GIF"
+            onClick={openStickers}>
+            <Sticker size={18} />
+            <span>Adesivi e GIF</span>
+          </Button>
+          {shareContact?.scope === 'gruppo' && (
+            <Button
+              variant="ghost"
+              className="attachment-menu-item"
+              role="menuitem"
+              disabled={shareDisabled}
+              aria-label="Sondaggio"
+              onClick={openPoll}>
+              <ChartNoAxesColumn size={18} />
+              <span>Sondaggio</span>
+            </Button>
+          )}
           {shareContact && (
             <Button
               type="button"
@@ -428,6 +513,39 @@ const AttachmentMenu = ({
       )}
 
       <input
+        ref={videoInputRef}
+        className="photo-picker-input"
+        aria-label="Scegli video"
+        type="file"
+        accept="video/mp4,video/webm,video/quicktime,video/ogg"
+        onChange={handleFileInputChange}
+        disabled={filesDisabled}
+      />
+      {media === 'camera' && !filesDisabled && !photosDisabled && (
+        <CameraCapture
+          onClose={closeMedia}
+          maxBytes={
+            shareContact?.scope === 'gruppo'
+              ? MAX_GROUP_FILE_BYTES
+              : MAX_FILE_BYTES
+          }
+          onPhoto={capturePhoto}
+          onVideo={setMedia}
+        />
+      )}
+      {media === 'stickers' && !filesDisabled && (
+        <StickerPicker onClose={closeMedia} onChoose={chooseSticker} />
+      )}
+      {media instanceof File && (
+        <VideoDraft
+          file={media}
+          onClose={closeMedia}
+          onSend={onFile}
+          disabled={filesDisabled}
+          personal={!shareContact}
+        />
+      )}
+      <input
         ref={activePhotoInputRef}
         className="photo-picker-input"
         aria-label="Scegli foto"
@@ -445,6 +563,14 @@ const AttachmentMenu = ({
         disabled={filesDisabled}
         onChange={handleFileInputChange}
       />
+      {shareContact?.scope === 'gruppo' && !shareDisabled && (
+        <PollDialog
+          groupId={shareContact.targetId}
+          open={pollOpen}
+          onOpenChange={setPollOpen}
+          onCloseAutoFocus={handleShareCloseAutoFocus}
+        />
+      )}
       {shareContact && (
         <ShareContactPicker
           {...(shareContact.scope === 'gruppo'

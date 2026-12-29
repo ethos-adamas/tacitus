@@ -446,6 +446,7 @@ export const CallParticipantTile = ({
       />
 
       <span
+        data-private
         className="avatar call-tile-avatar call-tile-avatar-fallback"
         data-field={contactField(participant.tacitusId)}
         aria-hidden="true">
@@ -493,7 +494,9 @@ export const CallParticipantTile = ({
                   sideOffset={6}
                   align="end">
                   <div className="call-volume-header">
-                    <span className="call-volume-name">{participant.nome}</span>
+                    <span data-private className="call-volume-name">
+                      {participant.nome}
+                    </span>
                     <output className="call-volume-value">{volume}%</output>
                   </div>
                   <input
@@ -541,7 +544,7 @@ export const CallParticipantTile = ({
         </button>
       </div>
 
-      <span className="call-tile-pill">
+      <span data-private className="call-tile-pill">
         {participant.condivisioneSchermo && (
           <MonitorUp
             size={12}

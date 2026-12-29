@@ -18,8 +18,9 @@ use tacitus_backend::{
             DeviceId, FirmaAutorizzazione, MAX_PAIRING_PREKEY_BYTES, PAIRING_PREKEY_TTL_SECS,
         },
         gruppi::{
-            MASSIME_REVOCHE_PER_GRUPPO, MASSIMO_GRUPPI_PER_IDENTITA, MASSIMO_INVITI_PER_GRUPPO,
-            MASSIMO_MEMBRI_PER_GRUPPO, MAX_GROUP_REVOCATIONS_PER_FRAME,
+            MASSIME_REVOCHE_PER_GRUPPO, MASSIMI_CAMBI_RUOLO, MASSIMO_GRUPPI_PER_IDENTITA,
+            MASSIMO_INVITI_PER_GRUPPO, MASSIMO_MEMBRI_PER_GRUPPO, MAX_GROUP_REVOCATIONS_PER_FRAME,
+            MAX_GROUP_ROLE_CHANGES_PER_FRAME,
         },
         identita::TacitusId,
         relay::MAX_RELAY_BODY_BYTES,
@@ -66,6 +67,8 @@ const PAIRING_EXPIRES_AT: i64 = 1_740_000_600;
 struct GoldenFixtures {
     alice_id: String,
     alice_pk: String,
+    bob_pk: String,
+    role_signature: String,
     bob_id: String,
     carol_id: String,
     dev1_pk: String,
@@ -107,6 +110,21 @@ impl GoldenFixtures {
         Self {
             alice_id: format_tacitus_id(alice_doc.id()),
             alice_pk: URL_SAFE_NO_PAD.encode(alice_pk_bytes),
+            bob_pk: URL_SAFE_NO_PAD.encode(bob_doc.public_key()),
+            role_signature: URL_SAFE_NO_PAD.encode(
+                alice_key
+                    .sign(
+                        format!(
+                            "tacitus/group-role/v5\0{GROUP_ID}\0{}\0{}\0promote\0{}\0{}",
+                            format_tacitus_id(alice_doc.id()),
+                            format_tacitus_id(bob_doc.id()),
+                            1,
+                            1
+                        )
+                        .as_bytes(),
+                    )
+                    .unwrap(),
+            ),
             bob_id: format_tacitus_id(bob_doc.id()),
             carol_id: format_tacitus_id(carol_doc.id()),
             dev1_pk: URL_SAFE_NO_PAD.encode(dev1_pk_bytes),
@@ -140,6 +158,8 @@ struct WireV5Limits {
     max_group_members: usize,
     max_group_pending_invites: usize,
     max_group_revocations: usize,
+    max_group_role_changes: usize,
+    max_group_role_changes_per_frame: usize,
     max_group_revocations_per_frame: usize,
     ws_close_device_revoked_code: u16,
     ws_close_device_revoked_reason: String,
@@ -288,6 +308,7 @@ fn campioni_frame_server(fx: &GoldenFixtures) -> Vec<FrameServer> {
             group_id: GROUP_ID.to_owned(),
             group_name: "Core Team".to_owned(),
             creator_id: fx.alice_id.clone(),
+            role_revision: None,
             members: vec![MembroGruppoWire {
                 tacitus_id: fx.alice_id.clone(),
                 nickname: "alice".to_owned(),
@@ -298,6 +319,7 @@ fn campioni_frame_server(fx: &GoldenFixtures) -> Vec<FrameServer> {
             revocations: vec![RevocaGruppoWire {
                 target_id: fx.carol_id.clone(),
                 epoch: 2,
+                issuer_id: None,
                 revocation_signature: fx.hybrid_sig_1.clone(),
             }],
             total_revocations: Some(20),
@@ -312,6 +334,7 @@ fn campioni_frame_server(fx: &GoldenFixtures) -> Vec<FrameServer> {
             revocations: vec![RevocaGruppoWire {
                 target_id: fx.carol_id.clone(),
                 epoch: 2,
+                issuer_id: None,
                 revocation_signature: fx.hybrid_sig_1.clone(),
             }],
         },
@@ -338,6 +361,7 @@ fn campioni_frame_server(fx: &GoldenFixtures) -> Vec<FrameServer> {
             tacitus_id: fx.bob_id.clone(),
         },
         FrameServer::MembroGruppoRimosso {
+            issuer_id: None,
             v,
             request_id: Some("req-group-remove".to_owned()),
             group_id: GROUP_ID.to_owned(),
@@ -351,6 +375,7 @@ fn campioni_frame_server(fx: &GoldenFixtures) -> Vec<FrameServer> {
             dissolution_signature: fx.hybrid_sig_2.clone(),
         },
         FrameServer::InvitoGruppoRicevuto {
+            founder_id: None,
             v,
             group_id: GROUP_ID.to_owned(),
             group_name: "Core Team".to_owned(),
@@ -608,6 +633,23 @@ fn campioni_frame_server(fx: &GoldenFixtures) -> Vec<FrameServer> {
             signal_kind: "offer",
             body: Arc::from("encrypted-group-signal"),
         },
+        FrameServer::RuoliGruppoAggiornati {
+            v,
+            request_id: Some("req-group-role".to_owned()),
+            group_id: GROUP_ID.to_owned(),
+            changes: vec![tacitus_backend::infrastructure::wire::CambioRuoloWire {
+                owner_id: fx.alice_id.clone(),
+                owner_identity_nickname: "alice_main".to_owned(),
+                owner_public_key: fx.alice_pk.clone(),
+                target_id: fx.bob_id.clone(),
+                target_identity_nickname: "bob".to_owned(),
+                target_public_key: fx.bob_pk.clone(),
+                action: "promote".to_owned(),
+                member_epoch: 1,
+                revision: 1,
+                signature: fx.role_signature.clone(),
+            }],
+        },
         FrameServer::Errore {
             v,
             request_id: Some("req-error".to_owned()),
@@ -678,7 +720,8 @@ fn indice_variante_frame_server(frame: &FrameServer) -> usize {
         FrameServer::PartecipanteChiamataGruppoEntrato { .. } => 57,
         FrameServer::PartecipanteChiamataGruppoUscito { .. } => 58,
         FrameServer::SegnaleChiamataGruppoRicevuto { .. } => 59,
-        FrameServer::Errore { .. } => 60,
+        FrameServer::RuoliGruppoAggiornati { .. } => 60,
+        FrameServer::Errore { .. } => 61,
     }
 }
 
@@ -724,6 +767,11 @@ fn limiti_condivisi_del_contratto_golden_coincidono_con_le_costanti_rust() {
     assert_eq!(limits.max_active_groups, MASSIMO_GRUPPI_PER_IDENTITA);
     assert_eq!(limits.max_group_members, MASSIMO_MEMBRI_PER_GRUPPO);
     assert_eq!(limits.max_group_pending_invites, MASSIMO_INVITI_PER_GRUPPO);
+    assert_eq!(limits.max_group_role_changes, MASSIMI_CAMBI_RUOLO);
+    assert_eq!(
+        limits.max_group_role_changes_per_frame,
+        MAX_GROUP_ROLE_CHANGES_PER_FRAME
+    );
     assert_eq!(limits.max_group_revocations, MASSIME_REVOCHE_PER_GRUPPO);
     assert_eq!(
         limits.max_group_revocations_per_frame,

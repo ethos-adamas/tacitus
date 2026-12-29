@@ -2,6 +2,8 @@ use std::sync::Arc;
 
 pub const MAX_RELAY_BODY_BYTES: usize = 64 * 1024;
 pub const MAX_VOICE_BLOB_BYTES: usize = 2 * 1024 * 1024;
+pub const MAX_ATTACHMENT_BLOCK_BYTES: usize = 1024 * 1024;
+pub const ATTACHMENT_BLOCK_TTL_SECS: i64 = 7 * 24 * 60 * 60;
 pub const VOICE_BLOB_TTL_SECS: i64 = 7 * 24 * 60 * 60;
 pub const MAX_SYNC_BLOB_BYTES: usize = 5 * 1024 * 1024;
 pub const SYNC_BLOB_TTL_SECS: i64 = 7 * 24 * 60 * 60;

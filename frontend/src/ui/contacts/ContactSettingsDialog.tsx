@@ -32,6 +32,7 @@ import { Modal } from '../kit/Modal';
 import { SegmentedTabs, type SegmentedTabOption } from '../kit/SegmentedTabs';
 import { AlbumConsent } from '../conversation/Album';
 import ChatMediaSection from '../conversation/ChatMediaSection';
+import { ContactMute } from './ChatMute';
 
 type ContactSettingsTab = 'general' | 'media' | 'management';
 
@@ -53,6 +54,7 @@ const ContactSettingsDefaultTrigger = forwardRef<
     tacitusId: TacitusId;
   }
 >(({ nickname, tacitusId, ...buttonProps }, ref) => {
+  const privacy = useSelector(state => state.preferenzeChat.ultraPrivacy);
   const displayName = useSelector(state => {
     const contatto = state.relazioni.contatti[tacitusId];
     return contatto ? nomeVisualizzatoContatto(contatto) : nickname;
@@ -64,7 +66,7 @@ const ContactSettingsDefaultTrigger = forwardRef<
       variant="ghost"
       className="contact-settings-trigger icon-button"
       aria-label="Impostazioni del contatto"
-      title={`Opzioni di ${displayName}`}
+      title={privacy ? 'Opzioni contatto' : `Opzioni di ${displayName}`}
       {...buttonProps}>
       <Ellipsis size={22} aria-hidden="true" />
     </Button>
@@ -231,7 +233,7 @@ const ContactSettingsDialogBody = ({
 
   return (
     <>
-      <div className="contact-identity">
+      <div data-private className="contact-identity">
         <div className="contact-identity-header">
           <strong className="contact-identity-name">{displayName}</strong>
           {isRenamed && (
@@ -274,6 +276,7 @@ const ContactSettingsDialogBody = ({
                 <TextInput
                   ref={inputRef}
                   id={inputId}
+                  data-private-edit
                   value={draftLocalNickname}
                   onChange={handleLocalNicknameChange}
                   maxLength={MAX_LOCAL_NICKNAME_LENGTH}
@@ -319,6 +322,7 @@ const ContactSettingsDialogBody = ({
             </Button>
           )}
           <AlbumConsent tacitusId={tacitusId} />
+          <ContactMute tacitusId={tacitusId} />
           {!ricezioneGlobale && (
             <p role="status" className="contact-settings-description">
               La ricezione di foto e file è disattivata nelle impostazioni
@@ -368,6 +372,7 @@ const ContactSettingsDialogBody = ({
               <ConfirmDialog
                 trigger={<Button variant="danger">Rimuovi contatto</Button>}
                 title="Rimuovere il contatto?"
+                sensitive="description"
                 description={`Rimuovere ${displayName} e cancellare messaggi, foto e file?`}
                 confirmLabel="Rimuovi definitivamente"
                 onConfirm={removeContact}
@@ -375,6 +380,7 @@ const ContactSettingsDialogBody = ({
               <ConfirmDialog
                 trigger={<Button variant="danger">Blocca contatto</Button>}
                 title="Bloccare il contatto?"
+                sensitive="description"
                 description={`Bloccare ${displayName} e cancellare messaggi, foto e file?`}
                 confirmLabel="Blocca definitivamente"
                 onConfirm={blockContact}

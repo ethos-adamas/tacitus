@@ -34,7 +34,7 @@ impl Relay {
             .ok_or(ErroreRelay::AutenticazioneFallita)?
             .identita
             .clone();
-        let revoca = RevocaGruppo::new(destinatario.clone(), epoca, firma)
+        let mut revoca = RevocaGruppo::new(destinatario.clone(), epoca, firma)
             .map_err(|_| ErroreRelay::RichiestaNonValida)?;
 
         if self
@@ -52,8 +52,11 @@ impl Relay {
                 .gruppi
                 .get(&group_id)
                 .ok_or(ErroreRelay::GruppoNonDisponibile)?;
-            if gruppo.creatore_id != mittente {
+            if !gruppo.puo_rimuovere(&mittente, &destinatario) {
                 return Err(ErroreRelay::RichiestaNonValida);
+            }
+            if gruppo.creatore_id != mittente {
+                revoca = revoca.con_firmatario(Some(mittente.clone()));
             }
             if !revoca.verifica(&group_id, &creatore_doc) {
                 return Err(ErroreRelay::RichiestaNonValida);
@@ -91,6 +94,7 @@ impl Relay {
         };
 
         let ora = self.ora_unix_corrente();
+        let mut non_consegnati = vec![];
         if let Some(archivio) = self.archivio.as_ref() {
             if rimuovi_invito
                 && archivio
@@ -118,13 +122,9 @@ impl Relay {
                 tracing::warn!(evento = "errore_archivio_salva_revoca_gruppo");
                 return Err(ErroreRelay::ServizioNonDisponibile);
             }
-            if archivio
+            non_consegnati = archivio
                 .rimuovi_membro_gruppo(&group_id, &destinatario)
-                .is_err()
-            {
-                tracing::warn!(evento = "errore_archivio_rimuovi_membro_gruppo");
-                return Err(ErroreRelay::ServizioNonDisponibile);
-            }
+                .map_err(|_| ErroreRelay::ServizioNonDisponibile)?;
         }
 
         let mut altri_verificati: Vec<TacitusId> = {
@@ -134,6 +134,7 @@ impl Relay {
                 .ok_or(ErroreRelay::GruppoNonDisponibile)?;
             gruppo.sessioni_online.remove(&destinatario);
             gruppo.membri_verificati.remove(&destinatario);
+            gruppo.firme_membri.remove(&destinatario);
             if rimuovi_invito {
                 gruppo.inviti_pendenti.remove(&destinatario);
             }
@@ -164,6 +165,13 @@ impl Relay {
             },
         }];
         eventi.extend(eventi_chiamata_uscita);
+        self.annulla_inviti_emittente(
+            &group_id,
+            &destinatario,
+            &non_consegnati,
+            &mut eventi,
+            esito_coda,
+        );
 
         for attiva in self.tutte_sessioni_attive_identita(&mittente) {
             if attiva != sessione {
@@ -299,10 +307,13 @@ impl Relay {
         for group_id in group_ids {
             if let Some(gruppo) = self.gruppi.get_mut(&group_id)
                 && gruppo.membri_verificati.remove(identita).is_some()
-                && let Some(archivio) = self.archivio.as_ref()
-                && archivio.rimuovi_membro_gruppo(&group_id, identita).is_err()
             {
-                tracing::warn!(evento = "errore_archivio_rimuovi_membro_scadenza");
+                gruppo.firme_membri.remove(identita);
+                if let Some(archivio) = self.archivio.as_ref()
+                    && archivio.rimuovi_membro_gruppo(&group_id, identita).is_err()
+                {
+                    tracing::warn!(evento = "errore_archivio_rimuovi_membro_scadenza");
+                }
             }
             self.sincronizza_indice_gruppo_per_identita(identita, &group_id);
         }

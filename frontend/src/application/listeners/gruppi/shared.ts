@@ -1,4 +1,6 @@
+import { creaRitentiMessaggi } from '../ritentiMessaggi';
 import type { UnknownAction } from '@reduxjs/toolkit';
+import { creaConsegneAggiornamenti } from '../consegneAggiornamenti';
 import type { GroupId } from '../../../domain/gruppi';
 import type {
   MessaggioFissato,
@@ -68,6 +70,8 @@ export type GruppiListenerContext = {
   pendingGroupSent: Map<string, PendingGroupSent>;
   pendingGroupReactions: Map<string, PendingGroupReaction>;
   pendingGroupPins: Map<string, PendingGroupPin>;
+  ritenti: ReturnType<typeof creaRitentiMessaggi<GroupId>>;
+  aggiornamenti: ReturnType<typeof creaConsegneAggiornamenti>;
   pairwiseQueue: SerialKeyedQueue;
   pendingPairwiseTasks: Map<string, number>;
   lastPairwiseRepairAt: Map<string, number>;
@@ -118,11 +122,14 @@ export const createGruppiListenerContext = (
   const pendingGroupSent = new Map<string, PendingGroupSent>();
   const pendingGroupReactions = new Map<string, PendingGroupReaction>();
   const pendingGroupPins = new Map<string, PendingGroupPin>();
+  const aggiornamenti = creaConsegneAggiornamenti();
+  const ritenti = creaRitentiMessaggi<GroupId>();
   const pairwiseQueue = createSerialKeyedQueue();
   const pendingPairwiseTasks = new Map<string, number>();
   const lastPairwiseRepairAt = new Map<string, number>();
   const lastHandshakeGraceAt = new Map<string, number>();
   const groupGenerations = new Map<GroupId, number>();
+  const distributionTimers = new Map<GroupId, ReturnType<typeof setTimeout>>();
   let globalGeneration = 0;
   let drainingOfflineQueue = false;
 
@@ -182,6 +189,10 @@ export const createGruppiListenerContext = (
     token.group === (groupGenerations.get(groupId) ?? 0);
 
   const clearGroupSyncState = (groupId: GroupId) => {
+    clearTimeout(distributionTimers.get(groupId));
+    distributionTimers.delete(groupId);
+    aggiornamenti.azzera(groupId);
+    ritenti.azzera(groupId);
     pendingReconnectSync.delete(groupId);
     pendingReconnectFrames.delete(groupId);
     pendingGroupSent.forEach((item, key) => {
@@ -204,6 +215,10 @@ export const createGruppiListenerContext = (
   };
 
   const clearAllGroupSyncState = () => {
+    for (const timer of distributionTimers.values()) clearTimeout(timer);
+    distributionTimers.clear();
+    aggiornamenti.azzera();
+    ritenti.azzera();
     pendingReconnectSync.clear();
     pendingReconnectFrames.clear();
     pendingGroupSent.clear();
@@ -230,6 +245,29 @@ export const createGruppiListenerContext = (
     pronto: boolean,
     dispatch: (action: UnknownAction) => unknown,
   ) => {
+    clearTimeout(distributionTimers.get(groupId));
+    distributionTimers.delete(groupId);
+    if (
+      !pronto &&
+      state.gruppi.perGruppo[groupId]?.stato === 'attivo' &&
+      !pendingReconnectSync.has(groupId)
+    ) {
+      const attesa = sessioniGruppo.attesaDistribuzioneMs(groupId);
+      if (attesa > 0) {
+        distributionTimers.set(
+          groupId,
+          setTimeout(() => {
+            distributionTimers.delete(groupId);
+            if (
+              !pendingReconnectSync.has(groupId) &&
+              sessioniGruppo.pronto(groupId)
+            ) {
+              dispatch(prontezzaGruppoCambiata({ groupId, pronto: true }));
+            }
+          }, attesa),
+        );
+      }
+    }
     if (Boolean(state.gruppi.prontiPerGruppo[groupId]) !== pronto) {
       dispatch(prontezzaGruppoCambiata({ groupId, pronto }));
     }
@@ -252,6 +290,8 @@ export const createGruppiListenerContext = (
     pendingGroupSent,
     pendingGroupReactions,
     pendingGroupPins,
+    aggiornamenti,
+    ritenti,
     pairwiseQueue,
     pendingPairwiseTasks,
     lastPairwiseRepairAt,

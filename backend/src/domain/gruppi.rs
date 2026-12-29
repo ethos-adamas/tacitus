@@ -83,6 +83,7 @@ pub enum TipoPayloadPairwiseGruppo {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RevocaGruppo {
+    firmatario: Option<TacitusId>,
     destinatario: TacitusId,
     epoca: u64,
     firma: Vec<u8>,
@@ -99,10 +100,20 @@ impl RevocaGruppo {
             return Err(GruppoNonValido);
         }
         Ok(Self {
+            firmatario: None,
             destinatario,
             epoca,
             firma,
         })
+    }
+
+    pub fn con_firmatario(mut self, id: Option<TacitusId>) -> Self {
+        self.firmatario = id;
+        self
+    }
+
+    pub fn firmatario(&self) -> Option<&TacitusId> {
+        self.firmatario.as_ref()
     }
 
     pub fn destinatario(&self) -> &TacitusId {
@@ -204,4 +215,161 @@ pub fn verifica_scioglimento_gruppo(
     firma: &[u8],
 ) -> bool {
     verify_group_dissolve(&group_id.as_bytes(), creatore, firma).is_ok()
+}
+
+/// Bounded, append-only delegation chain. A new role never invalidates old admissions.
+pub const MAX_GROUP_ROLE_CHANGES_PER_FRAME: usize = 8;
+pub const MASSIMI_CAMBI_RUOLO: usize = 128;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AzioneRuolo {
+    Promuovi,
+    Retrocedi,
+    Trasferisci,
+}
+
+impl FromStr for AzioneRuolo {
+    type Err = GruppoNonValido;
+    fn from_str(action: &str) -> Result<Self, Self::Err> {
+        match action {
+            "promote" => Ok(Self::Promuovi),
+            "demote" => Ok(Self::Retrocedi),
+            "transfer" => Ok(Self::Trasferisci),
+            _ => Err(GruppoNonValido),
+        }
+    }
+}
+
+impl AzioneRuolo {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Promuovi => "promote",
+            Self::Retrocedi => "demote",
+            Self::Trasferisci => "transfer",
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ModificaRuolo {
+    pub destinatario: TacitusId,
+    pub azione: AzioneRuolo,
+    pub epoca_membro: u64,
+    pub revisione: usize,
+    pub firma: Vec<u8>,
+}
+
+impl ModificaRuolo {
+    fn firma_valida(&self, group_id: &GroupId, firmatario: &TacitusId, chiave: &[u8]) -> bool {
+        let payload = format!(
+            "tacitus/group-role/v5\0{group_id}\0{firmatario}\0{}\0{}\0{}\0{}",
+            self.destinatario,
+            self.azione.as_str(),
+            self.revisione,
+            self.epoca_membro
+        );
+        tacitus_protocol::verify_hybrid_signature(chiave, b"", payload.as_bytes(), &self.firma)
+            .is_ok()
+    }
+}
+
+/// Il comando conserva insieme tutti i dati coperti dalla firma fino al controllo della sessione.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ModificaRuoloVerificata {
+    group_id: GroupId,
+    firmatario: TacitusId,
+    chiave: Vec<u8>,
+    modifica: ModificaRuolo,
+}
+
+impl ModificaRuoloVerificata {
+    pub fn verifica(
+        group_id: GroupId,
+        firmatario: TacitusId,
+        chiave: Vec<u8>,
+        modifica: ModificaRuolo,
+    ) -> Result<Self, GruppoNonValido> {
+        if !modifica.firma_valida(&group_id, &firmatario, &chiave) {
+            return Err(GruppoNonValido);
+        }
+        Ok(Self {
+            group_id,
+            firmatario,
+            chiave,
+            modifica,
+        })
+    }
+
+    pub fn per_identita(
+        self,
+        identita: &IdentitaAutenticata,
+    ) -> Result<(GroupId, ModificaRuolo), GruppoNonValido> {
+        if &self.firmatario != identita.tacitus_id() || self.chiave != identita.documento_pubblico()
+        {
+            return Err(GruppoNonValido);
+        }
+        Ok((self.group_id, self.modifica))
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CambioRuolo {
+    pub modifica: ModificaRuolo,
+    pub proprietario: TacitusId,
+    pub nickname_proprietario: String,
+    pub chiave_proprietario: Vec<u8>,
+    pub nickname_destinatario: String,
+    pub chiave_destinatario: Vec<u8>,
+}
+
+impl CambioRuolo {
+    pub fn emittente_decaduto(&self) -> Option<&TacitusId> {
+        match self.modifica.azione {
+            AzioneRuolo::Promuovi => None,
+            AzioneRuolo::Retrocedi => Some(&self.modifica.destinatario),
+            AzioneRuolo::Trasferisci => Some(&self.proprietario),
+        }
+    }
+
+    /// La catena letta dall'archivio richiede anche una nuova verifica delle firme.
+    pub fn verifica(
+        &self,
+        group_id: &GroupId,
+        creatore: &TacitusId,
+        precedenti: &[CambioRuolo],
+    ) -> bool {
+        self.coerente_con_catena(creatore, precedenti)
+            && self
+                .modifica
+                .firma_valida(group_id, &self.proprietario, &self.chiave_proprietario)
+    }
+
+    pub fn coerente_con_catena(&self, creatore: &TacitusId, precedenti: &[CambioRuolo]) -> bool {
+        let m = &self.modifica;
+        precedenti.len() < MASSIMI_CAMBI_RUOLO
+            && m.revisione == precedenti.len() + 1
+            && (1..=tacitus_protocol::MAX_SAFE_INTEGER).contains(&m.epoca_membro)
+            && proprietario_gruppo(creatore, precedenti) == &self.proprietario
+            && m.destinatario != self.proprietario
+            && documento_creatore_atteso(
+                &self.proprietario,
+                &self.nickname_proprietario,
+                &self.chiave_proprietario,
+            )
+            .is_ok()
+            && documento_creatore_atteso(
+                &m.destinatario,
+                &self.nickname_destinatario,
+                &self.chiave_destinatario,
+            )
+            .is_ok()
+    }
+}
+
+pub fn proprietario_gruppo<'a>(creatore: &'a TacitusId, ruoli: &'a [CambioRuolo]) -> &'a TacitusId {
+    ruoli
+        .iter()
+        .rev()
+        .find(|r| r.modifica.azione == AzioneRuolo::Trasferisci)
+        .map_or(creatore, |r| &r.modifica.destinatario)
 }

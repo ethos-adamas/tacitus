@@ -695,6 +695,7 @@ describe('Messaggistica privata', () => {
 
     // When: chat aperta, arriva reazione su m-2 + reazione locale (ricevuta: false) + target mancante + rimozione
     store.dispatch(conversazioneSelezionata(ALICE_ID));
+    expect(store.getState().conversazioni.primoNonLettoId).toBe('m-peer');
     store.dispatch(
       reazioneApplicata({
         tacitusId: ALICE_ID,
@@ -1029,5 +1030,31 @@ describe('Messaggistica privata', () => {
         stato: 'riattivazione-necessaria',
       },
     ]);
+  });
+});
+
+it('conserva bozza e risposta privata mentre inoltra un contatto', () => {
+  // Given
+  const store = createTestStore();
+  const rispostaA = { messageId: 'old', excerpt: 'ciao' };
+  store.dispatch(bozzaAggiornata({ tacitusId: BOB_ID, bozza: 'privata' }));
+  store.dispatch(rispostaImpostata({ tacitusId: BOB_ID, rispostaA }));
+  // When
+  store.dispatch(
+    messaggioInviato({
+      tacitusId: BOB_ID,
+      messaggio: {
+        id: 'shared',
+        direzione: 'inviato',
+        testo: '',
+        creatoIl: 1000,
+        contattoCondiviso: { tacitusId: CAROL_ID, nickname: 'carol' },
+      },
+    }),
+  );
+  // Then
+  expect(store.getState().conversazioni.perContatto[BOB_ID]).toMatchObject({
+    bozza: 'privata',
+    rispostaInCorso: rispostaA,
   });
 });

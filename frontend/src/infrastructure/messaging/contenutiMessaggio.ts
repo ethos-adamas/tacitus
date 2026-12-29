@@ -1,4 +1,5 @@
 import { MAX_GROUP_MENTIONS } from '../../domain/gruppi';
+import { MAX_POLL_OPTIONS, parseSondaggio } from '../../domain/sondaggi';
 import {
   isValidFileMimeType,
   isValidFileName,
@@ -20,11 +21,19 @@ import {
   validAlbumId,
 } from '../album/album';
 import { base64UrlDecodedByteLength } from '../encoding/base64Url';
+import {
+  parseAttachmentManifest,
+  type AttachmentManifest,
+} from './attachmentManifest';
 
 export const MAX_GROUP_ALBUM_CHUNKS = 160;
 const MAX_CONTENT_JSON_LENGTH = 32_000;
 
 export type ContenutoMessaggio =
+  | AttachmentManifest
+  | { type: 'chat.edit'; targetMessageId: string; text: string }
+  | { type: 'group.poll'; question: string; options: string[] }
+  | { type: 'group.vote'; targetMessageId: string; option: number }
   | {
       type: 'chat.reply';
       text: string;
@@ -131,6 +140,34 @@ const parseKnownContenuto = (
   item: Record<string, unknown>,
 ): ContenutoMessaggio | undefined => {
   switch (item.type) {
+    case 'chat.attachment':
+      return parseAttachmentManifest(item);
+    case 'chat.edit': {
+      const targetMessageId = stringOf(item.targetMessageId);
+      const text = stringOf(item.text).trim();
+      if (
+        !isValidPinTargetMessageId(targetMessageId) ||
+        !text ||
+        [...text].length > MAX_MESSAGE_LENGTH
+      ) {
+        return invalidContent();
+      }
+      return { type: 'chat.edit', targetMessageId, text };
+    }
+    case 'group.poll': {
+      const poll = parseSondaggio(item.question, item.options);
+      if (!poll) return invalidContent();
+      return { type: 'group.poll', ...poll };
+    }
+    case 'group.vote': {
+      const targetMessageId = stringOf(item.targetMessageId);
+      if (!isValidPinTargetMessageId(targetMessageId)) return invalidContent();
+      return {
+        type: 'group.vote',
+        targetMessageId,
+        option: integerInRange(item.option, 0, MAX_POLL_OPTIONS - 1),
+      };
+    }
     case 'chat.reply': {
       const text = stringOf(item.text).trim();
       if (!text || [...text].length > MAX_MESSAGE_LENGTH) {

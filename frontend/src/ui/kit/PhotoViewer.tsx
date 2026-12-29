@@ -218,6 +218,7 @@ const PhotoViewer = ({
                 scorrimento per cambiare foto.
               </DialogPrimitive.Dialog.Description>
               <div
+                data-private
                 className="photo-viewer-stage"
                 onClick={closeOnBackground}
                 onTouchStart={startSwipe}

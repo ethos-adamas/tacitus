@@ -1,5 +1,5 @@
 import { lazy, Suspense, useRef, useState } from 'react';
-import { Copy, Laptop, Lock, QrCode, Settings } from 'lucide-react';
+import { Copy, HardDrive, Laptop, Lock, QrCode, Settings } from 'lucide-react';
 import { useChangelog } from '../../application/hooks/useChangelog';
 import { ricezioneFotoCambiata } from '../../application/store/albumSlice';
 import { messaggiSalvatiSelezionati } from '../../application/store/eventi';
@@ -19,8 +19,10 @@ import { CheckboxField } from '../kit/Fields';
 import { ConfirmDialog } from '../kit/ConfirmDialog';
 import { SettingsPopover } from '../kit/SettingsPopover';
 import ThemeSelector from './ThemeSelector';
+import { ChatSettings } from './ChatSettings';
 import { ChangelogTriggerButton, SettingsFooter } from './SettingsFooter';
 
+const DataStorageDialog = lazy(() => import('../storage/DataStorageDialog'));
 const ChangelogDialog = lazy(() => import('./ChangelogDialog'));
 const ShareIdentityDialog = lazy(
   () => import('../contacts/ShareIdentityDialog'),
@@ -54,6 +56,7 @@ const AppHeader = () => {
   const [shareOpen, setShareOpen] = useState(false);
   const [changeNicknameOpen, setChangeNicknameOpen] = useState(false);
   const [appLockOpen, setAppLockOpen] = useState(false);
+  const [storageOpen, setStorageOpen] = useState(false);
   const [devicesOpen, setDevicesOpen] = useState(false);
   const [changelogOpen, setChangelogOpen] = useState(false);
   const [hadUnreadOnOpen, setHadUnreadOnOpen] = useState(false);
@@ -99,6 +102,11 @@ const AppHeader = () => {
     setAppLockOpen(true);
   };
   const closeAppLock = () => setAppLockOpen(false);
+  const openStorage = () => {
+    setSettingsOpen(false);
+    setStorageOpen(true);
+  };
+  const closeStorage = () => setStorageOpen(false);
   const openDevices = () => {
     setSettingsOpen(false);
     setDevicesOpen(true);
@@ -233,8 +241,8 @@ const AppHeader = () => {
             {settingsOpen && (
               <div className="settings-content">
                 <div className="identity">
-                  <strong>{identity.nickname}</strong>
-                  <code>{identity.tacitusId}</code>
+                  <strong data-private>{identity.nickname}</strong>
+                  <code data-private>{identity.tacitusId}</code>
                   <div className="identity-actions">
                     <Button variant="primary" onClick={openShare}>
                       <QrCode size={18} aria-hidden="true" />
@@ -250,6 +258,7 @@ const AppHeader = () => {
                   </div>
                 </div>
                 <ThemeSelector />
+                <ChatSettings />
                 <CheckboxField
                   checked={fotoAbilitate}
                   label="Ricevi foto e file"
@@ -278,6 +287,10 @@ const AppHeader = () => {
                   onCheckedChange={changeNotificationSound}
                 />
                 <div className="settings-security-actions">
+                  <Button type="button" onClick={openStorage}>
+                    <HardDrive size={16} aria-hidden="true" />
+                    Dati e archiviazione
+                  </Button>
                   <Button type="button" onClick={openDevices}>
                     <Laptop size={16} aria-hidden="true" />
                     Dispositivi
@@ -316,6 +329,7 @@ const AppHeader = () => {
         data-connection={connection}>
         <button
           type="button"
+          data-private
           className="local-identity-trigger"
           onClick={openSavedMessages}
           aria-label={`Messaggi salvati (${identity.nickname})${connection === 'offline' ? ', Offline' : connection === 'connecting' ? ', Connessione in corso' : ''}`}
@@ -368,6 +382,14 @@ const AppHeader = () => {
           <AppLockSettingsDialog
             open={appLockOpen}
             onClose={closeAppLock}
+            onCloseAutoFocus={restoreSettingsFocus}
+          />
+        </Suspense>
+      )}
+      {storageOpen && (
+        <Suspense fallback={null}>
+          <DataStorageDialog
+            onClose={closeStorage}
             onCloseAutoFocus={restoreSettingsFocus}
           />
         </Suspense>

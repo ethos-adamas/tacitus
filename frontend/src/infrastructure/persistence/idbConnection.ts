@@ -159,6 +159,7 @@ export const idbReadMany = async (
 
 export type StoreBatchWrite = {
   store: string;
+  adds?: ReadonlyArray<readonly [key: IDBValidKey, value: unknown]>;
   puts?: ReadonlyArray<readonly [key: IDBValidKey, value: unknown]>;
   deletes?: ReadonlyArray<IDBValidKey>;
 };
@@ -168,8 +169,8 @@ export const idbCommitBatch = (
   batches: readonly StoreBatchWrite[],
   abortMessage = 'Salvataggio interrotto.',
 ): Promise<void> => {
-  const nonEmpty = batches.filter(
-    batch => (batch.puts?.length ?? 0) > 0 || (batch.deletes?.length ?? 0) > 0,
+  const nonEmpty = batches.filter(batch =>
+    Boolean(batch.adds?.length || batch.puts?.length || batch.deletes?.length),
   );
   if (nonEmpty.length === 0) return Promise.resolve();
   const storeNames = [...new Set(nonEmpty.map(batch => batch.store))];
@@ -182,6 +183,9 @@ export const idbCommitBatch = (
       reject(transaction.error ?? new DOMException(abortMessage, 'AbortError'));
     for (const batch of nonEmpty) {
       const objectStore = transaction.objectStore(batch.store);
+      for (const [key, value] of batch.adds ?? []) {
+        objectStore.add(value, key);
+      }
       if (batch.puts) {
         for (const [key, value] of batch.puts) {
           objectStore.put(value, key);

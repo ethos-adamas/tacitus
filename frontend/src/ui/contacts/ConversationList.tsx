@@ -15,6 +15,7 @@ import {
 import {
   ArrowLeft,
   BellOff,
+  Check,
   GripVertical,
   PanelLeftClose,
   PenLine,
@@ -83,6 +84,10 @@ import { ConfirmDialog } from '../kit/ConfirmDialog';
 import { CheckboxField } from '../kit/Fields';
 import ArchivedChatsRow from './ArchivedChatsRow';
 import ChatContextMenu from './ChatContextMenu';
+import { useChatSelection } from './useChatSelection';
+import { ChatSelection, ChatSelectionTrigger } from './ChatSelection';
+import { useMuteStatus } from './useMuteStatus';
+import { ChatPreview } from './ChatPreview';
 import { contactField } from './contactField';
 import { contactStatusLabel, groupStatusPresentation } from './statusLabels';
 import { useArchivePullReveal } from './useArchivePullReveal';
@@ -130,7 +135,7 @@ const IntentRow = memo(({ isOnline, tacitusId }: IntentRowProps) => {
     ? (Array.from(nicknameContestoGruppo)[0]?.toUpperCase() ?? '?')
     : undefined;
   return (
-    <div className="contact contact-intent">
+    <div data-private className="contact contact-intent">
       {nicknameContestoGruppo ? (
         <span
           className="avatar"
@@ -194,6 +199,9 @@ const ConversationRow = memo(
     stato,
     tacitusId,
   }: ConversationRowProps) => {
+    const silenziato = useMuteStatus(
+      useSelector(state => state.preferenzeChat.silenziaContatti[tacitusId]),
+    );
     const fotoInAttesa = useSelector(state => !!state.album.offerte[tacitusId]);
     const fileInAttesa = useSelector(
       state => !!state.album.offerteFile[tacitusId],
@@ -206,6 +214,7 @@ const ConversationRow = memo(
           : fileInAttesa
             ? 'File da accettare'
             : undefined;
+    const { checked, toggle } = useChatSelection(chiave);
     const select = () => onSelect(tacitusId);
     const handleContextMenu = (event: ReactMouseEvent<HTMLButtonElement>) =>
       onContextMenu(chiave, event);
@@ -220,13 +229,15 @@ const ConversationRow = memo(
         type="button"
         variant="ghost"
         className={`contact ${stato} ${attiva ? 'selected' : ''}`}
+        data-private
         data-chat-row={chiave}
+        aria-pressed={checked}
         aria-current={attiva ? 'true' : undefined}
-        aria-label={`${accessibleName}, ${label}${fissata ? ', fissata' : ''}${offertaInAttesaLabel ? `, ${offertaInAttesaLabel.toLowerCase()}` : ''}${nonLetti > 0 ? `, ${nonLetti} non letti` : ''}`}
-        title={`${accessibleName} · ${label}${fissata ? ' · fissata' : ''}`}
-        onClick={select}
-        onContextMenu={handleContextMenu}
-        onPointerDown={handlePointerDown}
+        aria-label={`${accessibleName}, ${label}${fissata ? ', fissata' : ''}${silenziato ? ', silenziato' : ''}${offertaInAttesaLabel ? `, ${offertaInAttesaLabel.toLowerCase()}` : ''}${nonLetti > 0 ? `, ${nonLetti} non letti` : ''}`}
+        title={`${accessibleName} · ${label}${fissata ? ' · fissata' : ''}${silenziato ? ' · silenziato' : ''}`}
+        onClick={checked === undefined ? select : toggle}
+        onContextMenu={checked === undefined ? handleContextMenu : undefined}
+        onPointerDown={checked === undefined ? handlePointerDown : undefined}
         onPointerMove={onRowPointerMove}
         onPointerUp={onRowPointerUp}
         onPointerCancel={onRowPointerCancel}>
@@ -234,7 +245,11 @@ const ConversationRow = memo(
           className="avatar"
           data-field={contactField(tacitusId)}
           aria-hidden="true">
-          {Array.from(nickname)[0]?.toUpperCase() ?? '?'}
+          {checked ? (
+            <Check size={20} />
+          ) : (
+            (Array.from(nickname)[0]?.toUpperCase() ?? '?')
+          )}
         </span>
         <span>
           <span className="contact-name-row">
@@ -246,14 +261,27 @@ const ConversationRow = memo(
                 aria-hidden="true"
               />
             )}
+            {silenziato && (
+              <BellOff
+                size={13}
+                className="group-muted-icon"
+                aria-hidden="true"
+              />
+            )}
             {fissata && (
               <Pin size={13} className="chat-pin-icon" aria-hidden="true" />
             )}
           </span>
-          <small className={`contact-state ${stato}`}>{label}</small>
+          <ChatPreview
+            source={{ tacitusId }}
+            stateClass={stato}
+            status={label}
+          />
           {offertaInAttesaLabel && <small>{offertaInAttesaLabel}</small>}
         </span>
-        {nonLetti > 0 && <b className="unread">{nonLetti}</b>}
+        {nonLetti > 0 && (
+          <b className={silenziato ? 'unread muted' : 'unread'}>{nonLetti}</b>
+        )}
       </Button>
     );
   },
@@ -303,6 +331,7 @@ const GroupInviteRow = memo(
         <Button
           type="button"
           variant="ghost"
+          data-private
           className="contact group-invite"
           aria-label={expandLabel}
           title={expandLabel}
@@ -316,6 +345,7 @@ const GroupInviteRow = memo(
     }
     return (
       <div
+        data-private
         className="contact group-invite"
         title={`Invito a ${invito.nome} da ${creatorName}`}>
         {content}
@@ -354,9 +384,11 @@ const GroupRow = memo(
     onRowPointerUp,
     onSelect,
     onlineCount,
-    silenziato,
     stato,
   }: GroupRowProps) => {
+    const silenziato = useMuteStatus(
+      useSelector(state => state.gruppi.perGruppo[groupId]?.silenziatoFinoA),
+    );
     const callParticipantsCount = useSelector(state => {
       const roster = state.chiamate?.chiamateGruppoAttive[groupId];
       return roster ? contaPartecipantiGruppoUnici(roster) : 0;
@@ -367,6 +399,7 @@ const GroupRow = memo(
       connection,
       'list',
     );
+    const { checked, toggle } = useChatSelection(chiave);
     const select = () => onSelect(groupId);
     const handleContextMenu = (event: ReactMouseEvent<HTMLButtonElement>) =>
       onContextMenu(chiave, event);
@@ -381,13 +414,15 @@ const GroupRow = memo(
         type="button"
         variant="ghost"
         className={`contact ${stateClass} ${attiva ? 'selected' : ''}`}
+        data-private
         data-chat-row={chiave}
+        aria-pressed={checked}
         aria-current={attiva ? 'true' : undefined}
         aria-label={`${nome}, ${label}${fissata ? ', fissata' : ''}${silenziato ? ', silenziato' : ''}${callActiveSuffix}${nonLetti > 0 ? `, ${nonLetti} non letti` : ''}`}
         title={`${nome} · ${label}${fissata ? ' · fissata' : ''}${silenziato ? ' · silenziato' : ''}${callActiveSuffix}`}
-        onClick={select}
-        onContextMenu={handleContextMenu}
-        onPointerDown={handlePointerDown}
+        onClick={checked === undefined ? select : toggle}
+        onContextMenu={checked === undefined ? handleContextMenu : undefined}
+        onPointerDown={checked === undefined ? handlePointerDown : undefined}
         onPointerMove={onRowPointerMove}
         onPointerUp={onRowPointerUp}
         onPointerCancel={onRowPointerCancel}>
@@ -395,7 +430,7 @@ const GroupRow = memo(
           className="avatar"
           data-field={contactField(groupId)}
           aria-hidden="true">
-          <Users size={20} />
+          {checked ? <Check size={20} /> : <Users size={20} />}
         </span>
         <span>
           <strong className="group-row-name">
@@ -418,7 +453,11 @@ const GroupRow = memo(
               <Pin size={13} className="chat-pin-icon" aria-hidden="true" />
             )}
           </strong>
-          <small className={`contact-state ${stateClass}`}>{label}</small>
+          <ChatPreview
+            source={{ groupId }}
+            stateClass={stateClass}
+            status={label}
+          />
         </span>
         {nonLetti > 0 && (
           <b className={`unread${silenziato ? ' muted' : ''}`}>{nonLetti}</b>
@@ -478,7 +517,12 @@ const PinnedChatItem = memo(
         onItemKeyDown(chiave, event),
       [chiave, onItemKeyDown],
     );
-    const displayLabel = voce.tipo === 'gruppo' ? voce.nome : voce.nickname;
+    const privacy = useSelector(state => state.preferenzeChat.ultraPrivacy);
+    const displayLabel = privacy
+      ? ''
+      : voce.tipo === 'gruppo'
+        ? voce.nome
+        : voce.nickname;
 
     return (
       <div
@@ -531,7 +575,7 @@ const BlockedRow = memo(({ tacitusId }: BlockedRowProps) => {
   const { sbloccaContatto } = useRelazioni();
   const unblock = () => sbloccaContatto(tacitusId);
   return (
-    <div className="contact blocked-contact">
+    <div data-private className="contact blocked-contact">
       <span className="avatar" aria-hidden="true">
         <ShieldBan size={22} />
       </span>
@@ -618,6 +662,7 @@ const ContactRequestRow = memo(
         <Button
           type="button"
           variant="ghost"
+          data-private
           className="contact contact-request"
           data-request-id={richiesta.tacitusId}
           aria-label={expandLabel}
@@ -632,6 +677,7 @@ const ContactRequestRow = memo(
     }
     return (
       <div
+        data-private
         className="contact contact-request"
         data-request-id={richiesta.tacitusId}
         title={`Richiesta di contatto da ${richiesta.nickname}`}>
@@ -654,6 +700,7 @@ const ContactRequestRow = memo(
               </Button>
             }
             title="Bloccare questa identità?"
+            sensitive="description"
             description={`Bloccare ${richiesta.nickname}? Non potrà più inviarti richieste di contatto.`}
             confirmLabel="Blocca definitivamente"
             onConfirm={block}
@@ -666,6 +713,10 @@ const ContactRequestRow = memo(
 
 const ConversationList = () => {
   const dispatch = useDispatch();
+  const privacy = useSelector(state => state.preferenzeChat.ultraPrivacy);
+  const selecting = useSelector(
+    state => state.navigazione.selezioneChat !== undefined,
+  );
   const collapsed = useSelector(state => state.navigazione.contattiRidotti);
   const connection = useSelector(state => state.connessioneRelay);
   const isOnline = connection === 'online';
@@ -772,7 +823,7 @@ const ConversationList = () => {
     registerItemRef,
   } = usePinnedChatDrag({
     keys: pinnedKeys,
-    disabled: collapsed || fissate.length < 2,
+    disabled: selecting || collapsed || fissate.length < 2,
     onReorder: riordinaChatFissate,
     onDragStart: cancelLongPress,
   });
@@ -1033,7 +1084,7 @@ const ConversationList = () => {
     recenti.length === 0 &&
     archiviate.length === 0;
 
-  const canReorderPinned = fissate.length >= 2;
+  const canReorderPinned = !selecting && fissate.length >= 2;
 
   return (
     <aside
@@ -1043,18 +1094,23 @@ const ConversationList = () => {
       aria-label={showArchivedView ? 'Chat archiviate' : 'Conversazioni'}>
       {showArchivedView ? (
         <>
-          <div className="panel-title archived-panel-title">
-            <Button
-              type="button"
-              variant="ghost"
-              className="archive-back icon-button"
-              onClick={handleCloseArchiveView}
-              aria-label="Torna alle conversazioni"
-              title="Torna alle conversazioni">
-              <ArrowLeft size={20} aria-hidden="true" />
-            </Button>
-            <h1>Chat archiviate</h1>
-          </div>
+          {selecting ? (
+            <ChatSelection archived />
+          ) : (
+            <div className="panel-title archived-panel-title">
+              <Button
+                type="button"
+                variant="ghost"
+                className="archive-back icon-button"
+                onClick={handleCloseArchiveView}
+                aria-label="Torna alle conversazioni"
+                title="Torna alle conversazioni">
+                <ArrowLeft size={20} aria-hidden="true" />
+              </Button>
+              <h1>Chat archiviate</h1>
+              <ChatSelectionTrigger />
+            </div>
+          )}
           <div className="archived-settings-bar">
             <CheckboxField
               id="archive-unarchive-on-message"
@@ -1092,43 +1148,50 @@ const ConversationList = () => {
         </>
       ) : (
         <>
-          <div className="panel-title">
-            <h1>Conversazioni</h1>
-            <Button
-              variant="ghost"
-              className="sidebar-toggle icon-button"
-              onClick={toggleContacts}
-              aria-controls="conversation-list"
-              aria-expanded={!collapsed}
-              aria-label={collapsed ? 'Espandi contatti' : 'Riduci contatti'}
-              title={collapsed ? 'Espandi contatti' : 'Riduci contatti'}>
-              <PanelLeftClose size={22} aria-hidden="true" />
-            </Button>
-            <Button
-              variant="ghost"
-              className="global-search-trigger icon-button"
-              onClick={openGlobalSearch}
-              aria-label="Cerca in tutte le chat"
-              title="Cerca in tutte le chat (Ctrl+K)">
-              <Search size={20} aria-hidden="true" />
-            </Button>
-            <Button
-              className="create-group icon-button"
-              variant="ghost"
-              onClick={openGroupDialog}
-              aria-label="Crea gruppo"
-              title="Crea gruppo">
-              <Users size={22} aria-hidden="true" />
-            </Button>
-            <Button
-              className="add icon-button"
-              variant="ghost"
-              onClick={openDialog}
-              aria-label="Aggiungi contatto"
-              title="Aggiungi contatto">
-              <Plus size={24} aria-hidden="true" />
-            </Button>
-          </div>
+          {selecting ? (
+            <ChatSelection archived={false} />
+          ) : (
+            <div className="panel-title">
+              <h1>Conversazioni</h1>
+              {!collapsed && (fissate.length > 0 || recenti.length > 0) && (
+                <ChatSelectionTrigger />
+              )}
+              <Button
+                variant="ghost"
+                className="sidebar-toggle icon-button"
+                onClick={toggleContacts}
+                aria-controls="conversation-list"
+                aria-expanded={!collapsed}
+                aria-label={collapsed ? 'Espandi contatti' : 'Riduci contatti'}
+                title={collapsed ? 'Espandi contatti' : 'Riduci contatti'}>
+                <PanelLeftClose size={22} aria-hidden="true" />
+              </Button>
+              <Button
+                variant="ghost"
+                className="global-search-trigger icon-button"
+                onClick={openGlobalSearch}
+                aria-label="Cerca in tutte le chat"
+                title="Cerca in tutte le chat (Ctrl+K)">
+                <Search size={20} aria-hidden="true" />
+              </Button>
+              <Button
+                className="create-group icon-button"
+                variant="ghost"
+                onClick={openGroupDialog}
+                aria-label="Crea gruppo"
+                title="Crea gruppo">
+                <Users size={22} aria-hidden="true" />
+              </Button>
+              <Button
+                className="add icon-button"
+                variant="ghost"
+                onClick={openDialog}
+                aria-label="Aggiungi contatto"
+                title="Aggiungi contatto">
+                <Plus size={24} aria-hidden="true" />
+              </Button>
+            </div>
+          )}
           {groupDialogOpen && (
             <Suspense fallback={null}>
               <CreateGroupDialog
@@ -1168,7 +1231,11 @@ const ConversationList = () => {
           )}
           {archiviate.length > 0 && (
             <ArchivedChatsRow
-              riepilogo={riepilogoArchivio}
+              riepilogo={
+                privacy
+                  ? { ...riepilogoArchivio, anteprimaNomi: [] }
+                  : riepilogoArchivio
+              }
               archivioRidotto={archivioRidotto}
               isMobile={isMobile}
               mobileRevealed={archiveMobileRevealed}
@@ -1299,7 +1366,11 @@ const ConversationList = () => {
         {announcement}
       </div>
       <ChatContextMenu
-        target={contextMenuTarget}
+        target={
+          privacy && contextMenuTarget
+            ? { ...contextMenuTarget, label: 'chat' }
+            : contextMenuTarget
+        }
         onTogglePin={alternaFissaChat}
         onToggleArchive={alternaArchiviaChat}
         onReorder={riordinaChatFissate}

@@ -156,6 +156,7 @@ export const PinnedMessageBanner = ({
         aria-label="Messaggi fissati">
         <button
           type="button"
+          data-private
           className="pinned-banner-main"
           onClick={handleCycleJump}
           aria-label={`${label}: ${excerpt}`}>

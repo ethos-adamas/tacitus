@@ -42,6 +42,7 @@ const ContactCheckboxRow = ({
     onToggle(contatto.tacitusId, nextChecked);
   return (
     <CheckboxField
+      privateLabel
       label={
         isRenamed
           ? `${displayName} (originale: ${contatto.nickname})`

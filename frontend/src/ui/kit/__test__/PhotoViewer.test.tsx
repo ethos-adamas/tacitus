@@ -320,6 +320,18 @@ describe('Configurazione media di produzione (nginx.conf e vite.config.ts)', () 
     return fs.readFileSync(targetPath ?? '', 'utf8');
   };
 
+  it('serve il worker PDF come modulo JavaScript anche con nosniff', async () => {
+    // Given
+    const config = await loadFrontendFile('nginx.conf');
+    // When
+    const worker = config
+      .slice(config.indexOf('location ~* \\.mjs$'))
+      .split('location ~* \\.webmanifest$')[0];
+    // Then
+    expect(worker).toContain('application/javascript mjs;');
+    expect(worker).toContain('try_files $uri =404;');
+  });
+
   it('abilita camera=(self), microphone=(self) e media-src blob:/data: in tutti e 5 i blocchi di frontend/nginx.conf', async () => {
     // Given
     const nginxConfig = await loadFrontendFile('nginx.conf');

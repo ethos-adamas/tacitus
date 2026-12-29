@@ -40,6 +40,46 @@ describe('FileAttachmentCard', () => {
     vi.restoreAllMocks();
   });
 
+  it('decifra il video su richiesta e rilascia la sorgente uscendo dalla finestra', async () => {
+    // Given
+    const video = { ...sampleFile, name: 'clip.mp4', mimeType: 'video/mp4' };
+    const create = vi
+      .spyOn(URL, 'createObjectURL')
+      .mockReturnValue('blob:clip');
+    const revoke = vi
+      .spyOn(URL, 'revokeObjectURL')
+      .mockImplementation(() => {});
+    loadFile.mockResolvedValueOnce({ ...video, bytes: new Uint8Array([1, 2]) });
+    const { container, unmount } = render(
+      <FileAttachmentCard file={video} scopeId={tacitusId} />,
+    );
+    expect(loadFile).not.toHaveBeenCalled();
+    // When
+    fireEvent.click(screen.getByRole('button', { name: 'Apri video' }));
+    await waitFor(() =>
+      expect(container.querySelector('video')?.src).toBe('blob:clip'),
+    );
+    unmount();
+    // Then
+    expect(create).toHaveBeenCalledTimes(1);
+    expect(revoke).toHaveBeenCalledWith('blob:clip');
+  });
+  it('riconosce adesivi e GIF senza caricare anteprime da URL esterni', async () => {
+    // Given
+    const gif = { ...sampleFile, name: 'ciao.gif', mimeType: 'image/gif' };
+    vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:gif');
+    vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => {});
+    loadFile.mockResolvedValueOnce({ ...gif, bytes: new Uint8Array([1, 2]) });
+    // When
+    render(<FileAttachmentCard file={gif} scopeId={tacitusId} />);
+    // Then
+    expect(
+      (await screen.findByRole('img', { name: 'ciao.gif' })).getAttribute(
+        'src',
+      ),
+    ).toBe('blob:gif');
+  });
+
   it('mostra errore esplicito se il file non è disponibile su dispositivo singolo', async () => {
     // Given
     loadFile.mockRejectedValueOnce(new Error('missing'));

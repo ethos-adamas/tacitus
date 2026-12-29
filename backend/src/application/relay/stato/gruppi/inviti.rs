@@ -26,6 +26,54 @@ use super::{
 };
 
 impl Relay {
+    // Il cambio di ruolo o l'uscita e la pulizia della coda sono già stati confermati da SQLite.
+    pub(super) fn annulla_inviti_emittente(
+        &mut self,
+        group_id: &GroupId,
+        emittente: &TacitusId,
+        non_consegnati: &[TacitusId],
+        eventi: &mut Vec<EventoRelay>,
+        esito_coda: &mut EsitoCodaRelay,
+    ) {
+        esito_coda.queue_changed |= !non_consegnati.is_empty();
+        let Some(gruppo) = self.gruppi.get_mut(group_id) else {
+            return;
+        };
+        let mut annullati = Vec::new();
+        gruppo.inviti_pendenti.retain(|id, invito| {
+            if &invito.creatore_id != emittente {
+                return true;
+            }
+            annullati.push(id.clone());
+            false
+        });
+        let ora = self.ora_unix_corrente();
+        for target in annullati {
+            self.sincronizza_indice_gruppo_per_identita(&target, group_id);
+            let annullamento = EventoSessione::InvitoGruppoAnnullato {
+                richiesta: None,
+                group_id: group_id.clone(),
+                destinatario: target.clone(),
+            };
+            for sessione in self.tutte_sessioni_attive_identita(emittente) {
+                eventi.push(EventoRelay::Consegna {
+                    sessione,
+                    evento: annullamento.clone(),
+                });
+            }
+            if !non_consegnati.contains(&target) || self.identita_online(&target) {
+                self.consegna_o_accoda_gruppo(
+                    emittente,
+                    &target,
+                    annullamento,
+                    ora,
+                    eventi,
+                    esito_coda,
+                );
+            }
+        }
+    }
+
     pub(in crate::application::relay::stato) fn invia_invito_gruppo(
         &mut self,
         comando: ComandoInvioInvitoGruppo,
@@ -52,6 +100,7 @@ impl Relay {
             .or_else(|| {
                 self.gruppi
                     .get(&group_id)
+                    .filter(|g| g.creatore_id == mittente)
                     .and_then(|g| g.creatore_identity_nickname.as_deref())
             })
             .unwrap_or(creatore_nickname.as_str());
@@ -69,18 +118,27 @@ impl Relay {
             return Err(ErroreRelay::RichiestaNonValida);
         }
 
-        if self
-            .gruppi_sciolti
-            .contains_key(&(group_id.clone(), mittente.clone()))
-        {
+        if self.gruppi_sciolti.keys().any(|(gid, _)| gid == &group_id) {
             return Err(ErroreRelay::GruppoSciolto);
         }
 
         if let Some(gruppo) = self.gruppi.get(&group_id) {
-            if gruppo.creatore_id != mittente || gruppo.nome != nome {
+            if !gruppo.puo_gestire_membri(&mittente)
+                || gruppo.nome != nome
+                || gruppo
+                    .ultimo_ruolo(&destinatario)
+                    .is_some_and(|m| m.epoca_membro >= epoca)
+                || gruppo
+                    .inviti_pendenti
+                    .get(&destinatario)
+                    .is_some_and(|inv| inv.creatore_id != mittente)
+            {
                 return Err(ErroreRelay::RichiestaNonValida);
             }
-            if self.esiste_blocco(&mittente, &destinatario) {
+            if self.esiste_blocco(&mittente, &destinatario)
+                || self.esiste_blocco(&gruppo.creatore_id, &destinatario)
+                || self.esiste_blocco(gruppo.proprietario(), &destinatario)
+            {
                 return Err(ErroreRelay::ContattoNonDisponibile);
             }
             if gruppo.membri_verificati.contains_key(&destinatario) {
@@ -133,6 +191,11 @@ impl Relay {
             group_id: group_id.clone(),
             nome: nome.clone(),
             creatore_id: mittente.clone(),
+            fondatore_id: self
+                .gruppi
+                .get(&group_id)
+                .filter(|g| g.creatore_id != mittente)
+                .map(|g| g.creatore_id.clone()),
             creatore_nickname: nickname_canonico.clone(),
             creatore_identity_nickname: Some(creatore_identity_nick.clone()),
             creatore_chiave_pubblica: creatore_chiave_pubblica.clone(),
@@ -220,11 +283,13 @@ impl Relay {
                 creatore_id: mittente.clone(),
                 creatore_identity_nickname: Some(creatore_identity_nick.clone()),
                 sessioni_online: HashMap::new(),
+                ruoli: Vec::new(),
+                firme_membri: HashMap::new(),
                 membri_verificati: HashMap::new(),
                 inviti_pendenti: HashMap::new(),
                 revoche: HashMap::new(),
             });
-        if gruppo.creatore_identity_nickname.is_none() {
+        if gruppo.creatore_identity_nickname.is_none() && gruppo.creatore_id == mittente {
             gruppo.creatore_identity_nickname = Some(creatore_identity_nick);
         }
         gruppo.inviti_pendenti.insert(destinatario.clone(), invito);
@@ -252,10 +317,7 @@ impl Relay {
         esito_coda: &mut EsitoCodaRelay,
     ) -> Result<Vec<EventoRelay>, ErroreRelay> {
         let mittente = self.identita_della_sessione(sessione)?.clone();
-        if self
-            .gruppi_sciolti
-            .contains_key(&(group_id.clone(), mittente.clone()))
-        {
+        if self.gruppi_sciolti.keys().any(|(gid, _)| gid == &group_id) {
             return Err(ErroreRelay::GruppoSciolto);
         }
         {
@@ -263,7 +325,7 @@ impl Relay {
                 .gruppi
                 .get(&group_id)
                 .ok_or(ErroreRelay::GruppoNonDisponibile)?;
-            if gruppo.creatore_id != mittente {
+            if !gruppo.puo_gestire_membri(&mittente) {
                 return Err(ErroreRelay::RichiestaNonValida);
             }
             if !gruppo.inviti_pendenti.contains_key(&destinatario) {
@@ -325,7 +387,12 @@ impl Relay {
             (gruppo.creatore_id.clone(), invito)
         };
 
-        if self.esiste_blocco(&creatore_id, &mittente) {
+        let gruppo = self.gruppo_attivo(&group_id)?;
+        if self.esiste_blocco(&invito.creatore_id, &mittente)
+            || self.esiste_blocco(&creatore_id, &mittente)
+            || self.esiste_blocco(gruppo.proprietario(), &mittente)
+            || !gruppo.puo_gestire_membri(&invito.creatore_id)
+        {
             if let Some(gruppo) = self.gruppi.get_mut(&group_id) {
                 gruppo.inviti_pendenti.remove(&mittente);
             }
@@ -380,7 +447,7 @@ impl Relay {
             }
             self.consegna_o_accoda_gruppo(
                 &mittente,
-                &creatore_id,
+                &invito.creatore_id,
                 EventoSessione::InvitoGruppoRifiutato {
                     richiesta: None,
                     group_id,
@@ -474,7 +541,7 @@ impl Relay {
                                 tacitus_id: mittente.clone(),
                                 nickname: nickname.clone(),
                                 epoca: epoca_effettiva,
-                                firma: invito.firma,
+                                firma: invito.firma.clone(),
                             },
                             ora,
                         )
@@ -494,6 +561,7 @@ impl Relay {
         if gruppo.creatore_identity_nickname.is_none() {
             gruppo.creatore_identity_nickname = Some(gruppo_creatore_id_nick);
         }
+        gruppo.firme_membri.insert(mittente.clone(), invito.firma);
         let device_era_gia_online = gruppo
             .sessioni_online
             .get(&mittente)
@@ -537,18 +605,20 @@ impl Relay {
             .collect();
         self.sincronizza_indice_gruppo_per_identita(&mittente, &group_id);
 
-        let mut eventi = vec![EventoRelay::Consegna {
+        let mut eventi = self.sincronizza_ruoli(sessione, &group_id);
+        eventi.push(EventoRelay::Consegna {
             sessione: sessione.clone(),
             evento: EventoSessione::StatoGruppo {
+                revisione_ruoli: self.gruppi[&group_id].ruoli.len(),
                 richiesta,
                 group_id: group_id.clone(),
                 nome,
-                creatore_id: creatore_id.clone(),
+                creatore_id: invito.creatore_id.clone(),
                 membri: stato_membri,
                 revoche: stato_revoche,
                 totale_revoche,
             },
-        }];
+        });
 
         let partecipanti_chiamata = self.partecipanti_chiamata_gruppo(&group_id);
         if !partecipanti_chiamata.is_empty() {
@@ -564,7 +634,7 @@ impl Relay {
 
         self.consegna_o_accoda_gruppo(
             &mittente,
-            &creatore_id,
+            &invito.creatore_id,
             EventoSessione::InvitoGruppoAccettato {
                 group_id: group_id.clone(),
                 destinatario: mittente.clone(),
@@ -607,10 +677,14 @@ impl Relay {
             let Some(gruppo) = self.gruppi.get_mut(&group_id) else {
                 continue;
             };
-            if &gruppo.creatore_id != creatore {
-                continue;
-            }
-            for (target_id, _) in gruppo.inviti_pendenti.drain() {
+            let targets: Vec<_> = gruppo
+                .inviti_pendenti
+                .iter()
+                .filter(|(_, inv)| &inv.creatore_id == creatore)
+                .map(|(id, _)| id.clone())
+                .collect();
+            for target_id in targets {
+                gruppo.inviti_pendenti.remove(&target_id);
                 if let Some(archivio) = self.archivio.as_ref()
                     && archivio
                         .rimuovi_invito_gruppo(&gruppo.group_id, &target_id)
@@ -660,12 +734,18 @@ impl Relay {
             let Some(gruppo) = self.gruppi.get_mut(&group_id) else {
                 continue;
             };
-            let creatore = gruppo.creatore_id.clone();
             let mut da_rimuovere = Vec::new();
-            for target_id in gruppo.inviti_pendenti.keys() {
-                if (&creatore == identita || target_id == identita)
-                    && Self::esiste_blocco_in_mappa(blocchi_per_autore, &creatore, target_id)
-                {
+            for (target_id, invito) in &gruppo.inviti_pendenti {
+                if [
+                    &gruppo.creatore_id,
+                    &invito.creatore_id,
+                    gruppo.proprietario(),
+                ]
+                .iter()
+                .any(|id| {
+                    (*id == identita || target_id == identita)
+                        && Self::esiste_blocco_in_mappa(blocchi_per_autore, id, target_id)
+                }) {
                     da_rimuovere.push(target_id.clone());
                 }
             }
@@ -681,7 +761,7 @@ impl Relay {
                         tracing::warn!(evento = "errore_archivio_rimuovi_invito_blocco");
                     }
                     target_rimossi.push((target_id.clone(), gruppo.group_id.clone()));
-                    if &creatore == identita {
+                    if &target_id != identita {
                         annullati_per_target.push((gruppo.group_id.clone(), target_id));
                     }
                 }
@@ -729,6 +809,9 @@ impl Relay {
                     .get(identita)
                     .filter(|inv| {
                         !escludi.contains(&(gid.clone(), inv.epoca))
+                            && gruppo.puo_gestire_membri(&inv.creatore_id)
+                            && !self.esiste_blocco(&gruppo.creatore_id, identita)
+                            && !self.esiste_blocco(gruppo.proprietario(), identita)
                             && !self.esiste_blocco(&inv.creatore_id, identita)
                     })
                     .map(|inv| (gid.clone(), inv))
@@ -740,6 +823,11 @@ impl Relay {
             .map(|(group_id, invito)| EventoRelay::Consegna {
                 sessione: sessione.clone(),
                 evento: EventoSessione::InvitoGruppoRicevuto {
+                    fondatore_id: self
+                        .gruppi
+                        .get(&group_id)
+                        .filter(|g| g.creatore_id != invito.creatore_id)
+                        .map(|g| g.creatore_id.clone()),
                     group_id,
                     nome: invito.nome.clone(),
                     creatore_id: invito.creatore_id.clone(),

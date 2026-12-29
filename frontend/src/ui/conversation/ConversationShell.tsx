@@ -9,7 +9,7 @@ import {
   type ReactNode,
   type RefObject,
 } from 'react';
-import { ArrowLeft, Search } from 'lucide-react';
+import { ArrowLeft, Search, Undo2 } from 'lucide-react';
 import { ReactReduxContext } from 'react-redux';
 import type { RootState } from '../../application/store/rootReducer';
 import type { MessaggioGruppo } from '../../domain/gruppi';
@@ -18,6 +18,8 @@ import type { Tema } from '../../domain/preferenze';
 import type { Photo } from '../kit/PhotoViewer';
 import { Button } from '../kit/Button';
 import ChatSearchBar from './ChatSearchBar';
+import { SelectionBar, ForwardDialog } from './MessageActions';
+import type { MessageActions } from './useMessageActions';
 import MessageContextMenu from './MessageContextMenu';
 import NewMessagesButton from './NewMessagesButton';
 import UnreadReactionButton from './UnreadReactionButton';
@@ -42,6 +44,7 @@ const usePendingContactRequestsCount = (): number => {
 };
 
 export type ConversationShellTimeline = {
+  actions?: MessageActions;
   messagesRef: RefObject<HTMLDivElement | null>;
   searchOpen: boolean;
   searchQuery: string;
@@ -60,6 +63,7 @@ export type ConversationShellTimeline = {
   showScrollToBottom: boolean;
   newMessagesCount: number;
   jumpToBottom: () => void;
+  returnToPosition?: () => void;
   activeTarget?: MessageContextTarget;
   focusedPhotoIndex?: number;
   handleCopyFocusedImage?: (src: string) => void;
@@ -175,10 +179,10 @@ export const ConversationShell = ({
             {backTitle}
           </span>
         )}
-        <span className="avatar" aria-hidden="true">
+        <span data-private className="avatar" aria-hidden="true">
           {avatar}
         </span>
-        <div className="conversation-heading">
+        <div data-private className="conversation-heading">
           <h2 className="group-title-heading">{titleTrigger}</h2>
           {subtitle}
         </div>
@@ -199,6 +203,7 @@ export const ConversationShell = ({
       <div className="messages-area">
         {callStage}
         {pinnedBanner}
+        {timeline.actions?.batch && <SelectionBar actions={timeline.actions} />}
         {timeline.searchOpen && (
           <ChatSearchBar
             query={timeline.searchQuery}
@@ -235,8 +240,21 @@ export const ConversationShell = ({
             </div>
           )}
         </div>
-        {(unreadReactionCount > 0 || timeline.showScrollToBottom) && (
+        {(timeline.returnToPosition ||
+          unreadReactionCount > 0 ||
+          timeline.showScrollToBottom) && (
           <div className="chat-jump-stack">
+            {timeline.returnToPosition && (
+              <Button
+                variant="ghost"
+                type="button"
+                className="new-messages-jump"
+                aria-label="Torna alla posizione precedente"
+                title="Torna alla posizione precedente"
+                onClick={timeline.returnToPosition}>
+                <Undo2 size={20} />
+              </Button>
+            )}
             {unreadReactionCount > 0 && onJumpUnreadReaction && (
               <UnreadReactionButton
                 count={unreadReactionCount}
@@ -252,7 +270,13 @@ export const ConversationShell = ({
         )}
       </div>
 
+      {timeline.actions?.forward && (
+        <ForwardDialog actions={timeline.actions} />
+      )}
       <MessageContextMenu
+        actions={
+          contextMenu.message && timeline.actions?.menu(contextMenu.message)
+        }
         target={timeline.activeTarget}
         message={contextMenu.message}
         senderLabel={contextMenu.senderLabel}

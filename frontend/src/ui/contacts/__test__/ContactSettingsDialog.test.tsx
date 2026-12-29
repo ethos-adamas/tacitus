@@ -423,3 +423,28 @@ it('permette di archiviare e rimuovere dall archivio la chat del contatto tramit
   expect(checkbox.getAttribute('aria-checked')).toBe('false');
   expect(store.getState().chatArchiviate.chiavi).toEqual([]);
 });
+
+it('silenzia un contatto per otto ore e riattiva le notifiche su richiesta', () => {
+  // Given
+  const store = renderDialog();
+  fireEvent.click(
+    screen.getByRole('button', { name: 'Impostazioni del contatto' }),
+  );
+  const select = screen.getByLabelText(
+    'Notifiche del contatto',
+  ) as HTMLSelectElement;
+  const before = Date.now();
+
+  // When
+  fireEvent.change(select, { target: { value: '8h' } });
+
+  // Then
+  const until = store.getState().preferenzeChat.silenziaContatti[tacitusId];
+  expect(until).toBeGreaterThanOrEqual(before + 28_800_000);
+  expect(until).toBeLessThanOrEqual(Date.now() + 28_800_000);
+  expect(select.value).toBe('temporaneo');
+  fireEvent.change(select, { target: { value: 'attive' } });
+  expect(
+    store.getState().preferenzeChat.silenziaContatti[tacitusId],
+  ).toBeUndefined();
+});

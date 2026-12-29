@@ -66,6 +66,19 @@ const chatArchiviateSlice = createSlice({
         ? { aggiornatoIl: payload.aggiornatoIl }
         : {}),
     }),
+    archivioChatImpostato: (
+      state,
+      {
+        payload,
+      }: PayloadAction<{ chiavi: ChiaveChat[]; aggiornatoIl: number }>,
+    ) => {
+      if (sameKeys(state.chiavi, payload.chiavi)) return;
+      state.chiavi = payload.chiavi;
+      state.aggiornatoIl = nextUpdatedAt(
+        state.aggiornatoIl,
+        payload.aggiornatoIl,
+      );
+    },
     chatArchiviataAlternata: (
       state,
       {
@@ -158,6 +171,7 @@ const chatArchiviateSlice = createSlice({
 });
 
 export const {
+  archivioChatImpostato,
   chatArchiviataAlternata,
   chatArchiviateCaricate,
   chatArchiviateSincronizzateApplicate,

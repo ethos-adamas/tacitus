@@ -44,7 +44,11 @@ const PinnedDialogRow = ({
 
   return (
     <li className="pinned-dialog-item">
-      <button type="button" className="pinned-dialog-jump" onClick={handleJump}>
+      <button
+        type="button"
+        data-private
+        className="pinned-dialog-jump"
+        onClick={handleJump}>
         <span className="pinned-dialog-meta">
           <span className="pinned-dialog-author">
             {authorName ??

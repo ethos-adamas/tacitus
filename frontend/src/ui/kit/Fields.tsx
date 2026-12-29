@@ -43,11 +43,13 @@ type CheckboxFieldProps = {
   disabled?: boolean;
   id?: string;
   descriptionId?: string;
+  privateLabel?: boolean;
 };
 
 export const CheckboxField = ({
   checked,
   descriptionId,
+  privateLabel,
   disabled,
   id: providedId,
   label,
@@ -59,7 +61,7 @@ export const CheckboxField = ({
     if (value !== 'indeterminate') onCheckedChange(value);
   };
   return (
-    <label className="checkbox-field" htmlFor={id}>
+    <label data-private={privateLabel} className="checkbox-field" htmlFor={id}>
       <Checkbox.Root
         id={id}
         checked={checked}

@@ -1,0 +1,53 @@
+.storage-section {
+  display: grid;
+  min-width: 0;
+  gap: 10px;
+}
+.storage-section + .storage-section {
+  border-top: 1px solid var(--line);
+  padding-top: 14px;
+}
+.storage-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  line-height: 22px;
+}
+.storage-choices {
+  display: grid;
+  gap: 10px;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 165px), 1fr));
+}
+.storage-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  min-width: 0;
+}
+.storage-list li {
+  border-bottom: 1px solid var(--line);
+  padding: 8px 0;
+  overflow-wrap: anywhere;
+}
+.storage-label {
+  min-width: 0;
+  flex: 1 1 124px;
+}
+.storage-label > * {
+  display: block;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.storage-label small {
+  color: var(--muted);
+  font-size: 13px;
+  line-height: 20px;
+}
+.archive-message {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  line-height: 22px;
+}

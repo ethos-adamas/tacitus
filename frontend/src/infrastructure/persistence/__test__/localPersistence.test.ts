@@ -1,4 +1,12 @@
+import { createMemoryIndexedDb } from './memoryIndexedDb';
 import { configureStore, createListenerMiddleware } from '@reduxjs/toolkit';
+import {
+  commitAttachment,
+  deleteAttachment,
+  loadAttachmentBlock,
+  pendingAttachments,
+  type AttachmentCheckpoint,
+} from '../attachmentCheckpoints';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   flushPendingPersistence,
@@ -90,119 +98,6 @@ const ALICE_ID = parseTacitusId('2G2DX-6P175-0PJ6E-Q37T0-Q94YJC');
 const GROUP_ID = parseGroupId('5G5DX-6P175-0PJ6E-Q37T0-Q94YJC');
 const VALID_PUBLIC_KEY = toBase64Url(makeValidHybridPublicKey());
 const VALID_SIGNATURE = toBase64Url(makeValidHybridSignature());
-
-const createMemoryIndexedDb = () => {
-  const stores = new Map<string, Map<IDBValidKey, unknown>>();
-  const ensureStore = (name: string) => {
-    let map = stores.get(name);
-    if (!map) {
-      map = new Map();
-      stores.set(name, map);
-    }
-    return map;
-  };
-  const makeRequest = <T>(executor: () => T): IDBRequest<T> => {
-    const req: {
-      result?: T;
-      error?: DOMException | null;
-      onsuccess?: () => void;
-      onerror?: () => void;
-    } = {};
-    queueMicrotask(() => {
-      try {
-        req.result = executor();
-        req.onsuccess?.();
-      } catch (err) {
-        req.error = err as DOMException;
-        req.onerror?.();
-      }
-    });
-    return req as unknown as IDBRequest<T>;
-  };
-
-  return {
-    stores,
-    indexedDB: {
-      open: () => {
-        const openReq: {
-          result?: unknown;
-          error?: DOMException | null;
-          onupgradeneeded?: () => void;
-          onsuccess?: () => void;
-          onerror?: () => void;
-        } = {};
-        const db = {
-          objectStoreNames: {
-            contains: (name: string) => stores.has(name),
-          },
-          createObjectStore: (name: string) => {
-            ensureStore(name);
-          },
-          close: () => undefined,
-          transaction: (storeNames: string | string[]) => {
-            let completeScheduled = false;
-            let aborted = false;
-            const scheduleComplete = () => {
-              if (completeScheduled || aborted) return;
-              completeScheduled = true;
-              queueMicrotask(() => {
-                if (!aborted) tx.oncomplete?.();
-              });
-            };
-            const tx: {
-              error?: DOMException | null;
-              oncomplete?: () => void;
-              onabort?: () => void;
-              objectStore: (name: string) => unknown;
-            } = {
-              objectStore: (name: string) => {
-                const map = ensureStore(name);
-                return {
-                  get: (key: IDBValidKey) => makeRequest(() => map.get(key)),
-                  getAllKeys: () => makeRequest(() => [...map.keys()]),
-                  put: (value: unknown, key: IDBValidKey) => {
-                    map.set(key, value);
-                    scheduleComplete();
-                  },
-                  add: (value: unknown, key: IDBValidKey) => {
-                    if (map.has(key)) {
-                      aborted = true;
-                      tx.error = new DOMException(
-                        'Duplicate',
-                        'ConstraintError',
-                      );
-                      queueMicrotask(() => tx.onabort?.());
-                      return;
-                    }
-                    map.set(key, value);
-                    scheduleComplete();
-                  },
-                  delete: (key: IDBValidKey) => {
-                    map.delete(key);
-                    scheduleComplete();
-                  },
-                };
-              },
-            };
-            void storeNames;
-            return tx;
-          },
-        };
-        openReq.result = db;
-        queueMicrotask(() => {
-          openReq.onupgradeneeded?.();
-          openReq.onsuccess?.();
-        });
-        return openReq;
-      },
-      deleteDatabase: () => {
-        const request: { onsuccess?: () => void; onerror?: () => void } = {};
-        queueMicrotask(() => request.onsuccess?.());
-        return request;
-      },
-    },
-  };
-};
 
 describe('snapshot locale cifrato', () => {
   afterEach(() => {
@@ -1531,6 +1426,53 @@ describe('snapshot locale cifrato', () => {
   };
 
   const CONTACT_A = parseTacitusId('1A1CW-5N064-ZNH5D-P26S0-P83XHB');
+  it('riprende un allegato dopo il riavvio, rispettando il blocco e la cancellazione', async () => {
+    // Given
+    const { indexedDB, stores } = createMemoryIndexedDb();
+    vi.stubGlobal('indexedDB', indexedDB);
+    const identity = await createTestIdentity();
+    await saveIdentity(identity);
+    const id = crypto.randomUUID();
+    const checkpoint: AttachmentCheckpoint = {
+      scope: 'contatto',
+      scopeId: CONTACT_A,
+      fromId: CONTACT_A,
+      nickname: 'bob',
+      created: Date.now(),
+      expires: Date.now() + 10000,
+      upload: false,
+      accepted: true,
+      next: 1,
+      manifest: {
+        type: 'chat.attachment',
+        id,
+        caption: 'riservato',
+        file: { id, name: 'referto.pdf', mimeType: 'application/pdf', size: 1 },
+        blocks: [
+          { sha256: 'g'.repeat(43), key: 'k'.repeat(43), iv: 'i'.repeat(16) },
+        ],
+      },
+    };
+    const block = new Uint8Array(17).fill(42);
+    await commitAttachment(identity, checkpoint, [{ index: 0, bytes: block }]);
+    // When
+    resetDatabaseConnection();
+    const { lockKey } = await createAppLock('4321', 5);
+    await rewrapEncryptedState(identity, undefined, lockKey);
+    // Then
+    const raw = JSON.stringify([...(stores.get('snapshot')?.values() ?? [])]);
+    expect(raw).not.toContain('referto.pdf');
+    expect(raw).not.toContain('riservato');
+    expect(raw).not.toContain('k'.repeat(43));
+    await expect(pendingAttachments(identity)).rejects.toThrow();
+    setActiveLockKey(lockKey);
+    expect(await pendingAttachments(identity)).toEqual([checkpoint]);
+    expect(await loadAttachmentBlock(identity, id, 0)).toEqual(block);
+    await deleteAttachment(checkpoint);
+    expect(await pendingAttachments(identity)).toEqual([]);
+    await expect(loadAttachmentBlock(identity, id, 0)).rejects.toThrow();
+    await rewrapEncryptedState(identity, lockKey, undefined);
+  });
   const CONTACT_B = parseTacitusId('3H3EY-7Q286-1QK7F-R48V1-R05ZKD');
   const CONTACT_C = parseTacitusId('4J4FZ-8R397-2RM8G-S59W2-S160ME');
   const CONTACT_D = parseTacitusId('5K5G0-9S4A8-3SN9H-T6AX3-T271NF');
@@ -1762,6 +1704,49 @@ describe('snapshot locale cifrato', () => {
     resetDatabaseConnection();
     const reloadedV4 = await loadState(identity);
     expect(reloadedV4).toEqual(legacyState);
+  });
+
+  it('aggiorna i ruoli cifrati di un gruppo precedente conservando identità, contatti e cronologia', async () => {
+    // Given
+    const mem = createMemoryIndexedDb();
+    vi.stubGlobal('indexedDB', mem.indexedDB);
+    const identity = await createTestIdentity();
+    const before = createMultiPartitionState();
+    await saveState(identity, before);
+    const groups = before.gruppi!.perGruppo;
+    const first = groups[GROUP_1];
+    // When
+    const ruoli = {
+      revisione: 1,
+      proprietarioId: ALICE_ID,
+      documenti: {
+        [ALICE_ID]: {
+          id: ALICE_ID,
+          nickname: 'alice',
+          publicKey: VALID_PUBLIC_KEY,
+        },
+        [CONTACT_B]: {
+          id: CONTACT_B,
+          nickname: 'bob',
+          publicKey: VALID_PUBLIC_KEY,
+        },
+      },
+      amministratori: { [CONTACT_B]: 1 },
+      ultimeEpoche: { [CONTACT_B]: 1 },
+    };
+    const after = {
+      ...before,
+      gruppi: { perGruppo: { ...groups, [GROUP_1]: { ...first, ruoli } } },
+    };
+    await saveState(identity, after);
+    resetDatabaseConnection();
+    // Then
+    const restored = await loadState(identity);
+    expect(restored).toEqual(after);
+    expect(restored?.gruppi?.perGruppo[GROUP_1].certificatoMembro).toEqual(
+      first.certificatoMembro,
+    );
+    expect(restored?.conversazioni).toEqual(before.conversazioni);
   });
 
   it('elimina la write amplification cifrando e scrivendo soltanto le partizioni modificate', async () => {
@@ -2558,6 +2543,46 @@ describe('snapshot locale cifrato', () => {
     resetVoiceCacheConnection();
   });
 
+  it('aggiorna solo i metadati cifrati con Ultra Privacy, anteprima e silenziamento locale', async () => {
+    // Given
+    const mem = createMemoryIndexedDb();
+    vi.stubGlobal('indexedDB', mem.indexedDB);
+    const identity = await createTestIdentity();
+    const legacy = createMultiPartitionState();
+    await saveState(identity, legacy);
+    expect((await loadState(identity))?.preferenzeChat).toBeUndefined();
+    const preferenzeChat = {
+      ultraPrivacy: true,
+      anteprimaUltimoMessaggio: false,
+      silenziaContatti: { [CONTACT_A]: 3000000 },
+    };
+    const encrypt = vi.spyOn(crypto.subtle, 'encrypt');
+
+    // When
+    await saveState(identity, { ...legacy, preferenzeChat });
+    const updated = await loadState(identity);
+
+    // Then
+    expect(encrypt).toHaveBeenCalledTimes(1);
+    expect(updated?.preferenzeChat).toEqual(preferenzeChat);
+    expect(updated?.conversazioni).toEqual(legacy.conversazioni);
+    expect(() =>
+      parsePersistedState({
+        ...legacy,
+        preferenzeChat: { ...preferenzeChat, ultraPrivacy: 'false' },
+      }),
+    ).toThrow();
+    expect(() =>
+      parsePersistedState({
+        ...legacy,
+        preferenzeChat: {
+          ...preferenzeChat,
+          silenziaContatti: { [CONTACT_A]: -2 },
+        },
+      }),
+    ).toThrow();
+  });
+
   it('persiste e valida chatArchiviate, Contatto.aggiuntoIl, Gruppo.creatoIl e le nuove OperazioneSync in partizioni', async () => {
     // Given
     const mem = createMemoryIndexedDb();
@@ -2706,6 +2731,37 @@ describe('snapshot locale cifrato', () => {
         },
       }),
     ).toThrow('Dati salvati non validi.');
+  });
+
+  it('salva i file grandi a blocchi cifrati e rimuove tutte le parti del solo file selezionato', async () => {
+    // Given
+    const mem = createMemoryIndexedDb();
+    vi.stubGlobal('indexedDB', mem.indexedDB);
+    const identity = await createTestIdentity();
+    await saveIdentity(identity);
+    const file = {
+      id: crypto.randomUUID(),
+      name: 'dati.bin',
+      mimeType: 'application/octet-stream',
+      size: 1024 * 1024 + 1,
+    };
+    const other = { ...file, id: crypto.randomUUID(), size: 3 };
+    const bytes = new Uint8Array(file.size).fill(17);
+    bytes[file.size - 1] = 94;
+    await saveFile(identity, CONTACT_B, other, bytes.subarray(0, 3));
+    // When
+    await saveFile(identity, CONTACT_A, file, bytes);
+    resetDatabaseConnection();
+    // Then
+    const assets = mem.stores.get('assets')!;
+    expect(assets.size).toBeGreaterThan(2);
+    expect((await loadFile(identity, CONTACT_A, file.id)).bytes).toEqual(bytes);
+    await expect(loadFile(identity, CONTACT_B, file.id)).rejects.toThrow();
+    await deleteContactAlbums(CONTACT_A, file.id);
+    expect([...assets.keys()]).toEqual([other.id]);
+    expect((await loadFile(identity, CONTACT_B, other.id)).bytes).toEqual(
+      bytes.subarray(0, 3),
+    );
   });
 
   it('preserva l immutabilità write-once su ASSET_STORE rifiutando sovrascritture con ConstraintError', async () => {

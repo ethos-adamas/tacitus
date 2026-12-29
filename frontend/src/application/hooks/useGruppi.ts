@@ -15,6 +15,15 @@ import {
   type InvitoGruppoInviato,
   type MuteGruppo,
 } from '../../domain/gruppi';
+import {
+  MAX_GROUP_ROLE_CHANGES,
+  proprietarioGruppo,
+  puoGestireMembri,
+  puoRimuovereMembro,
+  amministratoreGruppo,
+  type AzioneRuolo,
+} from '../../domain/ruoliGruppo';
+import { payloadRuoloGruppo } from '../../infrastructure/protocol/ruoliGruppo';
 import type { RiferimentoRisposta } from '../../domain/messaggi';
 import type { TacitusId } from '../../domain/tacitusId';
 import { toBase64Url } from '../../infrastructure/encoding/base64Url';
@@ -22,11 +31,10 @@ import { leggiIdentitaLocale } from '../../infrastructure/identity/identitaLocal
 import { sign } from '../../infrastructure/identity/identityProvider';
 import type { RecordedVoiceClip } from '../../infrastructure/media/voiceRecorder';
 import { leggiRelay } from '../../infrastructure/relay/relayAttivo';
-import { prepareAndUploadVoiceMessage } from '../media/voiceMessaging';
+import { sendVoiceMessage } from '../media/voiceOutbox';
 import {
   invioMessaggioGruppoRichiesto,
   messaggioGruppoFissatoRichiesto,
-  messaggioVocaleGruppoRichiesto,
   reazioneGruppoRichiesta,
 } from '../store/eventi';
 import { erroreMostrato } from '../store/feedbackSlice';
@@ -212,6 +220,57 @@ export const useAzioniGruppi = () => {
     [dispatch, store],
   );
 
+  const aggiornaRuolo = useCallback(
+    async (
+      groupId: GroupId,
+      targetId: TacitusId,
+      azione: AzioneRuolo,
+    ): Promise<void> => {
+      const identita = leggiIdentitaLocale();
+      const gruppo = store.getState().gruppi.perGruppo[groupId];
+      const membro = gruppo?.membri[targetId];
+      if (
+        !gruppo ||
+        gruppo.stato !== 'attivo' ||
+        !membro ||
+        proprietarioGruppo(gruppo) !== identita.tacitusId ||
+        targetId === identita.tacitusId ||
+        (azione !== 'transfer' &&
+          amministratoreGruppo(gruppo, targetId) !== (azione === 'demote'))
+      ) {
+        throw new Error('Ruolo o membro non disponibile.');
+      }
+      const revisione = (gruppo.ruoli?.revisione ?? 0) + 1;
+      if (revisione > MAX_GROUP_ROLE_CHANGES)
+        throw new Error('Il gruppo ha raggiunto il limite di cambi di ruolo.');
+      const epocaMembro = membro.epoca;
+      const firma = toBase64Url(
+        await sign(
+          identita,
+          payloadRuoloGruppo(
+            groupId,
+            identita.tacitusId,
+            targetId,
+            azione,
+            revisione,
+            epocaMembro,
+          ),
+        ),
+      );
+      const aggiornato = store.getState().gruppi.perGruppo[groupId];
+      if (
+        aggiornato?.stato !== 'attivo' ||
+        aggiornato.ruoli !== gruppo.ruoli ||
+        aggiornato.membri[targetId]?.epoca !== epocaMembro
+      )
+        throw new Error('Il gruppo è cambiato. Riprova.');
+      const invia = leggiRelay().aggiornaRuoloGruppo;
+      if (!invia) throw new Error('Aggiorna Tacitus per gestire i ruoli.');
+      invia({ groupId, targetId, azione, revisione, epocaMembro, firma });
+    },
+    [store],
+  );
+
   const invitaContatto = useCallback(
     async (groupId: GroupId, targetId: TacitusId): Promise<boolean> => {
       try {
@@ -221,8 +280,10 @@ export const useAzioniGruppi = () => {
         if (!gruppo || gruppo.stato !== 'attivo') {
           throw new Error('Il gruppo non è attivo.');
         }
-        if (gruppo.creatoreId !== identita.tacitusId) {
-          throw new Error('Solo il creatore può invitare nuovi contatti.');
+        if (!puoGestireMembri(gruppo, identita.tacitusId)) {
+          throw new Error(
+            'Solo il proprietario o un amministratore può invitare nuovi contatti.',
+          );
         }
         if (
           targetId === identita.tacitusId ||
@@ -244,7 +305,10 @@ export const useAzioniGruppi = () => {
           throw new Error('Hai raggiunto il limite di inviti in attesa.');
         }
 
-        const prevRevokedEpoch = gruppo.revoche[targetId]?.epoca ?? 0;
+        const prevRevokedEpoch = Math.max(
+          gruppo.revoche[targetId]?.epoca ?? 0,
+          gruppo.ruoli?.ultimeEpoche[targetId] ?? 0,
+        );
         const nextEpoch =
           prevRevokedEpoch > 0
             ? Math.max(gruppo.epocaCorrente + 1, prevRevokedEpoch + 1)
@@ -265,16 +329,16 @@ export const useAzioniGruppi = () => {
         const latest = store.getState().gruppi.perGruppo[groupId];
         if (!latest || latest.stato !== 'attivo') return false;
 
+        if (!puoGestireMembri(latest, identita.tacitusId)) return false;
         const creatorIdentityNickname =
-          latest.certificatoMembro.creatoreIdentityNickname ??
-          identita.identityNickname;
+          identita.identityNickname ?? identita.nickname;
         leggiRelay().inviaInvitoGruppo({
           groupId,
           groupName: latest.nome,
           targetId,
-          creatorNickname: latest.certificatoMembro.creatoreNickname,
+          creatorNickname: identita.nickname,
           ...(creatorIdentityNickname ? { creatorIdentityNickname } : {}),
-          creatorPublicKey: latest.certificatoMembro.creatorePublicKey,
+          creatorPublicKey: toBase64Url(identita.publicKey),
           memberEpoch: nextEpoch,
           memberSignature: firma,
         });
@@ -309,7 +373,7 @@ export const useAzioniGruppi = () => {
         if (
           !gruppo ||
           gruppo.stato !== 'attivo' ||
-          gruppo.creatoreId !== identita.tacitusId ||
+          !puoGestireMembri(gruppo, identita.tacitusId) ||
           !gruppo.invitatiInAttesa[targetId]
         ) {
           return;
@@ -377,8 +441,7 @@ export const useAzioniGruppi = () => {
         if (
           !gruppo ||
           gruppo.stato !== 'attivo' ||
-          gruppo.creatoreId !== identita.tacitusId ||
-          targetId === identita.tacitusId
+          !puoRimuovereMembro(gruppo, identita.tacitusId, targetId)
         ) {
           return;
         }
@@ -401,12 +464,15 @@ export const useAzioniGruppi = () => {
         const latest = store.getState().gruppi.perGruppo[groupId];
         if (!latest || latest.stato !== 'attivo') return;
 
+        if (!puoRimuovereMembro(latest, identita.tacitusId, targetId)) return;
         leggiRelay().rimuoviMembroGruppo({
           groupId,
           targetId,
           epoch: nextEpoch,
           revocationSignature: firma,
         });
+        // Per i gruppi delegati attendi la revoca verificata dal relay.
+        if (latest.ruoli) return;
         dispatch(
           membroGruppoRimossoLocalmente({
             groupId,
@@ -431,7 +497,8 @@ export const useAzioniGruppi = () => {
       try {
         const identita = leggiIdentitaLocale();
         const gruppo = store.getState().gruppi.perGruppo[groupId];
-        if (!gruppo || gruppo.creatoreId !== identita.tacitusId) return;
+        if (!gruppo || proprietarioGruppo(gruppo) !== identita.tacitusId)
+          return;
         if (gruppo.stato === 'attivo') {
           const dissolutionSignature = toBase64Url(
             await sign(
@@ -439,6 +506,13 @@ export const useAzioniGruppi = () => {
               groupDissolvePayload(groupId, identita.tacitusId),
             ),
           );
+          const latest = store.getState().gruppi.perGruppo[groupId];
+          if (
+            !latest ||
+            latest.stato !== 'attivo' ||
+            proprietarioGruppo(latest) !== identita.tacitusId
+          )
+            return;
           leggiRelay().eliminaGruppo(groupId, dissolutionSignature);
         }
         dispatch(gruppoEliminatoLocalmente(groupId));
@@ -458,7 +532,8 @@ export const useAzioniGruppi = () => {
       try {
         const identita = leggiIdentitaLocale();
         const gruppo = store.getState().gruppi.perGruppo[groupId];
-        if (!gruppo || gruppo.creatoreId === identita.tacitusId) return;
+        if (!gruppo || proprietarioGruppo(gruppo) === identita.tacitusId)
+          return;
         if (gruppo.stato === 'attivo') {
           try {
             leggiRelay().abbandonaGruppo(groupId);
@@ -507,12 +582,9 @@ export const useAzioniGruppi = () => {
       if (!gruppo || gruppo.stato !== 'attivo') {
         throw new Error('Il gruppo non è attivo.');
       }
-      const vocale = await prepareAndUploadVoiceMessage(identita, clip);
-      const latest = store.getState().gruppi.perGruppo[groupId];
-      if (!latest || latest.stato !== 'attivo') {
-        throw new Error('Il gruppo non è attivo.');
-      }
-      dispatch(messaggioVocaleGruppoRichiesto({ groupId, vocale }));
+      const active = () =>
+        store.getState().gruppi.perGruppo[groupId]?.stato === 'attivo';
+      await sendVoiceMessage(identita, { groupId }, clip, dispatch, active);
     },
     [dispatch, store],
   );
@@ -574,6 +646,7 @@ export const useAzioniGruppi = () => {
   return {
     accettaInvito,
     aggiornaBozzaGruppo,
+    aggiornaRuolo,
     aggiornaMuteGruppo,
     annullaInvito,
     creaGruppo,

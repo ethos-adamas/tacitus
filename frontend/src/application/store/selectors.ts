@@ -19,6 +19,7 @@ import {
   type StatoContatto,
 } from '../../domain/relazioni';
 import type { TacitusId } from '../../domain/tacitusId';
+import { proprietarioGruppo } from '../../domain/ruoliGruppo';
 import type { RootState } from './rootReducer';
 
 const EMPTY_PRESENCES: Record<TacitusId, boolean> = {};
@@ -679,6 +680,10 @@ export const selectGruppoAttivo = createSelector(
     },
     (state: RootState) => {
       const id = state.gruppi.idGruppoAttivo;
+      return id ? state.gruppi.perGruppo[id]?.ruoli : undefined;
+    },
+    (state: RootState) => {
+      const id = state.gruppi.idGruppoAttivo;
       return id ? state.gruppi.perGruppo[id]?.certificatoMembro : undefined;
     },
     (state: RootState) => {
@@ -742,6 +747,7 @@ export const selectGruppoAttivo = createSelector(
     creatoreId,
     stato,
     epocaCorrente,
+    ruoli,
     certificatoMembro,
     membri,
     invitatiInAttesa,
@@ -781,6 +787,7 @@ export const selectGruppoAttivo = createSelector(
       creatoreId,
       stato,
       epocaCorrente,
+      ...(ruoli ? { ruoli } : {}),
       certificatoMembro,
       membri,
       invitatiInAttesa,
@@ -800,7 +807,7 @@ export const selectGruppoAttivo = createSelector(
       presenze: effectivePresences,
       onlineCount,
       pronto,
-      sonoCreatore: ownId !== undefined && creatoreId === ownId,
+      sonoCreatore: ownId !== undefined && proprietarioGruppo(gruppo) === ownId,
     };
   },
 );

@@ -357,3 +357,28 @@ describe('messageSearchIndex', () => {
     expect(hits.map(h => h.messageId)).toEqual(['fuzz-42']);
   });
 });
+
+it('filtra per mittente anche senza parole chiave e tiene separati contenuto e autore', () => {
+  // Given
+  const index = createMessageSearchIndex();
+  index.syncChats([
+    {
+      scopeId: 'g',
+      title: 'G',
+      kind: 'gruppo',
+      messages: [
+        makeMsg('1', 'insieme al parco', 100, 'ricevuto', 'Nicolò Rossi'),
+        makeMsg('2', 'insieme a Nicolò Rossi', 300, 'inviato', 'Tu'),
+        makeMsg('3', 'al porto', 500, 'ricevuto', 'Nicolò Rossi'),
+      ],
+    },
+  ]);
+  // When
+  const byName = index.search('da:"Nicolo Rossi"', { scopeId: 'g' });
+  const byText = index.search('da:Nicolò parco');
+  // Then
+  expect(byName.map(h => h.messageId)).toEqual(['3', '1']);
+  expect(byText.map(h => h.messageId)).toEqual(['1']);
+  expect(index.search('da:tu').map(h => h.messageId)).toEqual(['2']);
+  expect(byText[0].ranges).toEqual([{ start: 11, end: 16 }]);
+});

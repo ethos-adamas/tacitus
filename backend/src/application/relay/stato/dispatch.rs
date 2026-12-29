@@ -212,6 +212,11 @@ impl Relay {
                 accettato,
                 &mut esito_coda,
             ),
+            ComandoRelay::AggiornaRuoloGruppo {
+                sessione,
+                richiesta,
+                modifica,
+            } => self.aggiorna_ruolo_gruppo(sessione, richiesta, modifica, &mut esito_coda),
             ComandoRelay::RimuoviMembroGruppo {
                 sessione,
                 richiesta,

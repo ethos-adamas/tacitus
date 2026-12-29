@@ -143,6 +143,92 @@ fn la_scadenza_della_sessione_conserva_solo_intento_dell_identita_online() {
 }
 
 #[test]
+fn il_contatto_online_riceve_le_nuove_capacita_allegati_senza_doppia_presenza() {
+    // Given
+    let mut relay = Relay::default();
+    let alice = identita(1, "Alice");
+    let bob = identita(2, "Bob");
+    let alice_id = alice.tacitus_id().clone();
+    let bob_id = bob.tacitus_id().clone();
+    let alice_sessione = sessione("alice");
+    let bob_sessione = sessione("bob");
+    let attuali = vec![
+        "offline_delivery".to_owned(),
+        "async_attachments".to_owned(),
+    ];
+    relay
+        .registra(alice, alice_sessione.clone(), vec![], attuali.clone())
+        .unwrap();
+    relay
+        .registra(
+            bob.clone(),
+            bob_sessione.clone(),
+            vec![],
+            vec!["offline_delivery".to_owned()],
+        )
+        .unwrap();
+    for (mittente, destinatario) in [
+        (alice_sessione.clone(), bob_id.clone()),
+        (bob_sessione.clone(), alice_id),
+    ] {
+        relay
+            .esegui(ComandoRelay::CreaIntento {
+                sessione: mittente,
+                richiesta: richiesta("contact"),
+                destinatario,
+            })
+            .unwrap();
+    }
+    relay
+        .esegui(ComandoRelay::Disconnetti {
+            sessione: bob_sessione.clone(),
+        })
+        .unwrap();
+    relay
+        .esegui(ComandoRelay::ScadenzaSessione {
+            identita: bob_id.clone(),
+            sessione: bob_sessione,
+        })
+        .unwrap();
+
+    // When
+    let aggiornamento = relay
+        .registra(
+            bob.clone(),
+            sessione("bob-aggiornato"),
+            vec![],
+            attuali.clone(),
+        )
+        .unwrap();
+    let rientro = relay
+        .registra(bob, sessione("bob-ritorno"), vec![], attuali.clone())
+        .unwrap();
+
+    // Then
+    let per_alice = |eventi: Vec<EventoRelay>| {
+        eventi
+            .into_iter()
+            .filter_map(|evento| match evento {
+                EventoRelay::Consegna { sessione, evento } if sessione == alice_sessione => {
+                    Some(evento)
+                }
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    };
+    assert!(matches!(
+        per_alice(aggiornamento).as_slice(),
+        [EventoSessione::RelazioneStabilita { tacitus_id, peer_features, presenza, devices, .. }]
+            if tacitus_id == &bob_id && *peer_features == attuali && presenza.online() && devices.len() == 1
+    ));
+    assert!(matches!(
+        per_alice(rientro).as_slice(),
+        [EventoSessione::PresenzaCambiata { tacitus_id, presenza, .. }]
+            if tacitus_id == &bob_id && presenza.online()
+    ));
+}
+
+#[test]
 fn un_blocco_elimina_la_relazione_e_nasconde_il_motivo_al_bloccato() {
     // Given
     let mut relay = Relay::default();

@@ -16,6 +16,7 @@ import {
 } from '../../domain/messaggiSalvati';
 import type { TacitusId } from '../../domain/tacitusId';
 import { conversazioneSelezionata } from './conversazioniSlice';
+import { messaggioAggiornato } from './modifiche';
 import { gruppoSelezionato, messaggiSalvatiSelezionati } from './eventi';
 import { identitaLocaleAssente } from './identitaLocaleSlice';
 
@@ -68,7 +69,12 @@ const messaggiSalvatiSlice = createSlice({
       if (!state.dati.messaggi.some(item => item.id === payload.id)) {
         state.dati.messaggi.push(payload);
       }
-      if (!payload.album && !payload.file && !payload.vocale) {
+      if (
+        !payload.album &&
+        !payload.file &&
+        !payload.vocale &&
+        !payload.origine
+      ) {
         state.dati.bozza = '';
         delete state.dati.rispostaInCorso;
       }
@@ -169,6 +175,14 @@ const messaggiSalvatiSlice = createSlice({
   },
   extraReducers: builder => {
     builder
+      .addCase(messaggioAggiornato, (state, { payload: { index, op } }) => {
+        if (
+          op.kind === 'messaggio.salvato' &&
+          state.dati.messaggi[index]?.id === op.messaggio.id
+        ) {
+          state.dati.messaggi[index] = op.messaggio;
+        }
+      })
       .addCase(messaggiSalvatiSelezionati, (state, { payload }) => {
         state.aperta = payload;
       })

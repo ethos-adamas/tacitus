@@ -1,3 +1,7 @@
+import {
+  MAX_GROUP_ROLE_CHANGES,
+  MAX_GROUP_ROLE_CHANGES_PER_FRAME,
+} from '../../../domain/ruoliGruppo';
 import { describe, expect, it } from 'vitest';
 import {
   MAX_ACTIVE_GROUPS,
@@ -57,6 +61,8 @@ type GoldenLimits = {
   maxGroupMembers: number;
   maxGroupPendingInvites: number;
   maxGroupRevocations: number;
+  maxGroupRoleChanges: number;
+  maxGroupRoleChangesPerFrame: number;
   maxGroupRevocationsPerFrame: number;
   wsCloseDeviceRevokedCode: number;
   wsCloseDeviceRevokedReason: string;
@@ -148,7 +154,7 @@ const extractEmittedClientWireTypes = (source: string): Set<string> => {
 };
 
 describe('Cross-language Wire v5 Golden Contract (Frontend)', () => {
-  it('parsa tutti i 61 serverFrames del contratto golden v5 in FrameRelay tipizzati', async () => {
+  it('parsa tutti i 62 serverFrames del contratto golden v5 in FrameRelay tipizzati', async () => {
     // Given: il contratto golden v5 condiviso con il backend Rust
     const golden = await loadGoldenContract();
     const seenTypes = new Set<string>();
@@ -176,10 +182,10 @@ describe('Cross-language Wire v5 Golden Contract (Frontend)', () => {
       return { entry, parsed };
     });
 
-    // Then: tutti e 61 i serverFrames producono un RelayFrame definito e tipizzato
+    // Then: tutti e 62 i serverFrames producono un RelayFrame definito e tipizzato
     expect(golden.version).toBe(5);
-    expect(golden.serverFrames).toHaveLength(61);
-    expect(seenTypes.size).toBe(61);
+    expect(golden.serverFrames).toHaveLength(62);
+    expect(seenTypes.size).toBe(62);
     for (const { entry, parsed } of parsedFrames) {
       expect(
         parsed,
@@ -218,18 +224,18 @@ describe('Cross-language Wire v5 Golden Contract (Frontend)', () => {
     expect(frontendErrorCodes).toEqual(sortedGoldenCodes);
   });
 
-  it('allinea tutti i 25 limiti condivisi e motivi di chiusura WebSocket tra contratto golden v5 e frontend', async () => {
+  it('allinea tutti i 27 limiti condivisi e motivi di chiusura WebSocket tra contratto golden v5 e frontend', async () => {
     // Given: i limiti del contratto golden v5, le costanti di dominio/adapter TS e relayConnection.ts
     const [golden, relayConnectionSource] = await Promise.all([
       loadGoldenContract(),
       loadRelayConnectionSource(),
     ]);
 
-    // When: si estraggono i 25 limiti dal contratto golden
+    // When: si estraggono i 27 limiti dal contratto golden
     const { limits } = golden;
 
-    // Then: tutte e 25 le voci del contratto coincidono con le costanti TS e la gestione close in relayConnection.ts
-    expect(Object.keys(limits)).toHaveLength(25);
+    // Then: tutte e 27 le voci del contratto coincidono con le costanti TS e la gestione close in relayConnection.ts
+    expect(Object.keys(limits)).toHaveLength(27);
     expect(limits.maxMessageLength).toBe(MAX_MESSAGE_LENGTH);
     expect(limits.maxReconnectReceipts).toBe(MAX_RECONNECT_RECEIPTS);
     expect(limits.maxReconnectReceiptsPerFrame).toBe(
@@ -242,6 +248,10 @@ describe('Cross-language Wire v5 Golden Contract (Frontend)', () => {
     expect(limits.maxGroupMembers).toBe(MAX_GROUP_MEMBERS);
     expect(limits.maxGroupPendingInvites).toBe(MAX_GROUP_PENDING_INVITES);
     expect(limits.maxGroupRevocations).toBe(MAX_GROUP_REVOCATIONS);
+    expect(limits.maxGroupRoleChanges).toBe(MAX_GROUP_ROLE_CHANGES);
+    expect(limits.maxGroupRoleChangesPerFrame).toBe(
+      MAX_GROUP_ROLE_CHANGES_PER_FRAME,
+    );
     expect(limits.maxGroupRevocationsPerFrame).toBe(
       MAX_GROUP_REVOCATIONS_PER_FRAME,
     );
@@ -268,8 +278,8 @@ describe('Cross-language Wire v5 Golden Contract (Frontend)', () => {
     );
   });
 
-  it('copre in relayConnection.ts tutti e soli i 41 tipi unici di clientFrames del contratto golden v5', async () => {
-    // Given: i 41 clientFrames del contratto golden v5 e il sorgente di relayConnection.ts
+  it('copre in relayConnection.ts tutti e soli i 42 tipi unici di clientFrames del contratto golden v5', async () => {
+    // Given: i 42 clientFrames del contratto golden v5 e il sorgente di relayConnection.ts
     const [golden, relayConnectionSource] = await Promise.all([
       loadGoldenContract(),
       loadRelayConnectionSource(),
@@ -295,9 +305,9 @@ describe('Cross-language Wire v5 Golden Contract (Frontend)', () => {
       relayConnectionSource,
     );
 
-    // Then: esistono esattamente 41 tipi unici e ogni tipo è presente ed emesso in relayConnection.ts
-    expect(golden.clientFrames).toHaveLength(41);
-    expect(uniqueClientTypes.size).toBe(41);
+    // Then: esistono esattamente 42 tipi unici e ogni tipo è presente ed emesso in relayConnection.ts
+    expect(golden.clientFrames).toHaveLength(42);
+    expect(uniqueClientTypes.size).toBe(42);
     for (const wireType of uniqueClientTypes) {
       expect(
         relayConnectionSource.includes(`'${wireType}'`) ||
@@ -313,4 +323,39 @@ describe('Cross-language Wire v5 Golden Contract (Frontend)', () => {
       [...uniqueClientTypes].sort(),
     );
   });
+});
+
+it('verifica la delega golden firmata in Rust e rifiuta azioni o revisioni alterate', async () => {
+  // Given
+  const { initProtocolForTest } =
+    await import('../../protocol/initProtocolForTest');
+  initProtocolForTest();
+  const { verificaCambiRuolo } = await import('../../protocol/ruoliGruppo');
+  const contract = await loadGoldenContract();
+  const example = contract.serverFrames.find(
+    f => f.expectedType === 'group.roles.updated',
+  )!;
+  const frame = parseRelayFrame(JSON.stringify(example.json));
+  if (frame.tipo !== 'ruoli-gruppo-aggiornati')
+    throw new Error('Ruoli mancanti');
+  const [change] = frame.cambi;
+  // When
+  const roles = verificaCambiRuolo(
+    frame.groupId,
+    change.proprietario.id,
+    undefined,
+    frame.cambi,
+  );
+  // Then
+  expect(roles?.amministratori[change.destinatario.id]).toBe(1);
+  expect(
+    verificaCambiRuolo(frame.groupId, change.proprietario.id, undefined, [
+      { ...change, azione: 'transfer' },
+    ]),
+  ).toBeUndefined();
+  expect(
+    verificaCambiRuolo(frame.groupId, change.proprietario.id, undefined, [
+      { ...change, revisione: 2 },
+    ]),
+  ).toBeUndefined();
 });

@@ -30,6 +30,7 @@ const ContactOptionRow = ({
 
   return (
     <CheckboxField
+      privateLabel
       label={
         isRenamed
           ? `${displayName} (originale: ${contatto.nickname})`

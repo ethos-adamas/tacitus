@@ -20,6 +20,7 @@ import {
   leggiFotoAnteprima,
   registerAnteprimeAlbum,
   rimuoviFoto,
+  sostituisciFoto,
   svuotaAnteprime,
 } from '../anteprimeAlbum';
 import { parseGroupId } from '../../../domain/gruppi';
@@ -81,6 +82,28 @@ afterEach(() => {
 });
 
 describe('anteprime Album per Contatto', () => {
+  it('invia un album con didascalia a un contatto offline con sessione asincrona pronta', async () => {
+    // Given
+    const store = setup();
+    store.dispatch(
+      contattoAssociato({
+        tacitusId: alice,
+        nickname: 'alice',
+        online: false,
+        peerFeatures: ['offline_delivery'],
+      }),
+    );
+    // When
+    await aggiungiFoto(alice, [file('uno.png')]);
+    await inviaAnteprima(alice, 'contatto', 'Il mare');
+    // Then
+    expect(inviaAlbum).toHaveBeenCalledWith(
+      alice,
+      [new Uint8Array([1, 2, 3])],
+      'Il mare',
+    );
+    expect(leggiFotoAnteprima(alice)).toEqual([]);
+  });
   it('accumula i gruppi nell’ordine e prepara solo i nuovi File', async () => {
     // Given
     setup();
@@ -131,6 +154,46 @@ describe('anteprime Album per Contatto', () => {
 
     // Then
     expect(leggiFotoAnteprima(alice)).toEqual([]);
+  });
+
+  it('non perde una foto incollata durante la conversione di quella scelta dal picker', async () => {
+    // Given
+    setup();
+    let done: ((bytes: Uint8Array[]) => void) | undefined;
+    prepareImages
+      .mockReturnValueOnce(
+        new Promise(resolve => {
+          done = resolve;
+        }),
+      )
+      .mockResolvedValueOnce([new Uint8Array([2])]);
+    const first = aggiungiFoto(alice, [file('picker.png')]);
+    // When
+    await aggiungiFoto(alice, [file('incollata.png')]);
+    done?.([new Uint8Array([1])]);
+    await first;
+    // Then
+    expect(leggiFotoAnteprima(alice)).toHaveLength(2);
+  });
+
+  it('sostituisce solo la foto modificata e consegna le immagini in ordine con la didascalia', async () => {
+    // Given
+    setup();
+    const last = new Uint8Array([2]);
+    const edited = new Uint8Array([5]);
+    prepareImages.mockResolvedValueOnce([new Uint8Array([1]), last]);
+    await aggiungiFoto(alice, [file('a.png'), file('b.png')]);
+    const [first, second] = leggiFotoAnteprima(alice);
+    // When
+    sostituisciFoto(alice, first.id, edited);
+    expect(leggiFotoAnteprima(alice)[1]).toEqual(second);
+    await inviaAnteprima(alice, 'contatto', 'Foto corrette');
+    // Then
+    expect(inviaAlbum).toHaveBeenCalledWith(
+      alice,
+      [edited, last],
+      'Foto corrette',
+    );
   });
 
   it('svuota solo il destinatario inviato dopo un esito positivo', async () => {

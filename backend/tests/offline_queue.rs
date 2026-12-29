@@ -2744,8 +2744,8 @@ impl ArchivioGruppi for FailingArchivio {
         &self,
         _group_id: &GroupId,
         _tacitus_id: &TacitusId,
-    ) -> Result<(), ErroreArchivio> {
-        Ok(())
+    ) -> Result<Vec<TacitusId>, ErroreArchivio> {
+        Ok(Vec::new())
     }
 
     fn salva_invito_gruppo(

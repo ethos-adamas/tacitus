@@ -136,6 +136,10 @@ jobs:
       - run: npm run protocol:build
         working-directory: frontend
       - run: cargo build -p tacitus-backend --locked
+      - name: Verify offline startup across browser restarts
+        if: matrix.project == 'chromium-desktop'
+        run: npx vite build && node --test scripts/__test__/upgrade-offline.mjs
+        working-directory: frontend
       - run: npx playwright test --project=${{ matrix.project }}
         working-directory: frontend
 

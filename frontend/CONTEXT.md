@@ -1,6 +1,6 @@
 # Messaggistica privata
 
-Tacitus è una Progressive Web App (PWA) installabile su smartphone e desktop che consente a persone approvate reciprocamente online di avviare una Relazione e poi scambiare Messaggi cifrati asincroni 1-a-1, Messaggi vocali cifrati, Album foto online-only, Messaggi di Gruppo E2EE con Sender Key e chiamate audio/video/condivisione schermo E2EE (SFrame v5) con sicurezza ibrida post-quantistica Suite `0x05`, senza affidare chiavi o testi in chiaro al server.
+Tacitus è una Progressive Web App (PWA) installabile su smartphone e desktop che consente a persone approvate reciprocamente online di avviare una Relazione e poi scambiare Messaggi cifrati asincroni 1-a-1, Messaggi vocali cifrati, Album foto e file asincroni, Messaggi di Gruppo E2EE con Sender Key e chiamate audio/video/condivisione schermo E2EE (SFrame v5) con sicurezza ibrida post-quantistica Suite `0x05`, senza affidare chiavi o testi in chiaro al server.
 
 ## Language
 
@@ -33,7 +33,7 @@ Il consenso reciproco corrente tra due Identità, valido per una specifica coppi
 _Avoid_: Amicizia, connessione
 
 **Presenza del Contatto**:
-Lo stato volatile online o offline osservato dal frontend per un Contatto, distinto sia dalla Relazione sia dalla Sessione sicura (un Contatto offline con Sessione sicura `offline_delivery` pronta può comunque ricevere Messaggi cifrati testuali via coda offline, mentre gli Album foto restano online-only).
+Lo stato volatile online o offline osservato dal frontend per un Contatto, distinto sia dalla Relazione sia dalla Sessione sicura (un Contatto offline con Sessione sicura `offline_delivery` pronta può comunque ricevere Messaggi cifrati con testo, foto e file tramite coda offline).
 _Avoid_: Stato della Relazione, connessione del Contatto
 
 **Sessione sicura**:
@@ -53,11 +53,11 @@ Il testo e i dati di Relazione autenticati dalla cifratura end-to-end.
 _Avoid_: Payload
 
 **Album**:
-Un insieme di una o più foto raggruppate in un unico invio online-only a un Contatto attualmente connesso.
+Da una a dieci foto WebP inviate insieme a un Contatto o a un Gruppo con una didascalia facoltativa. Il destinatario può scaricarle al rientro.
 _Avoid_: Cartella, galleria
 
 **Anteprima Album**:
-L'insieme delle foto scelte per un Album destinato a uno specifico Contatto e ancora in attesa della conferma di invio, al quale possono essere aggiunte altre foto. Rimane associato al Contatto anche quando si apre un'altra Conversazione.
+L'insieme delle foto scelte per un Album destinato a uno specifico Contatto o Gruppo e ancora in attesa della conferma di invio, al quale possono essere aggiunte altre foto. Rimane associato al destinatario anche quando si apre un'altra Conversazione.
 _Avoid_: Album inviato, coda di invio
 
 **Evento locale**:
@@ -69,7 +69,7 @@ La firma composita Suite `0x05` (`ECDSA P-256 + ML-DSA-65`, `3.374 B`) emessa da
 _Avoid_: Token di sessione, credenziale permanente, cookie
 
 **Coda offline (`offline_delivery`)**:
-La consegna asincrona end-to-end cifrata per Relazioni e Gruppi già stabiliti con consenso reciproco: permette di inviare Messaggi cifrati testuali e frame di controllo anche quando il destinatario è offline (TTL 7 giorni, massimo 200 messaggi in attesa per destinatario, consegna FIFO al rientro prima del marcatore `queue.drained`).
+La consegna asincrona end-to-end cifrata per Relazioni e Gruppi già stabiliti con consenso reciproco: permette di inviare Messaggi cifrati con testo o riferimenti agli allegati e frame di controllo anche quando il destinatario è offline (TTL 7 giorni, massimo 200 messaggi in attesa per destinatario, consegna FIFO al rientro prima del marcatore `queue.drained`).
 _Avoid_: Chat salvata sul server, sincronizzazione cloud
 
 **Drenaggio coda (`queue.drained`)**:
@@ -81,7 +81,7 @@ Il segnale cifrato e generico (*«Tacitus — Hai ricevuto un nuovo messaggio»*
 _Avoid_: Messaggio push in chiaro
 
 **Gruppo**:
-Una chat testuale multi-partecipante end-to-end cifrata tra Membri del Gruppo tramite Sender Key con supporto alla consegna asincrona offline, identificata da un Group ID e governata dal Creatore tramite certificati firmati; la cronologia locale resta cifrata sul dispositivo e passa in sola lettura se il Membro del Gruppo viene rimosso o il Gruppo viene eliminato.
+Una chat testuale multi-partecipante end-to-end cifrata tra Membri del Gruppo tramite Sender Key con supporto alla consegna asincrona offline, identificata da un Group ID e governata dal Proprietario tramite certificati firmati; la cronologia locale resta cifrata sul dispositivo e passa in sola lettura se il Membro del Gruppo viene rimosso o il Gruppo viene eliminato.
 _Avoid_: Stanza pubblica, canale persistente, chat salvata sul server
 
 **Group ID**:
@@ -89,15 +89,20 @@ L'identificatore casuale a 128 bit di un Gruppo formattato come 26 caratteri Cro
 _Avoid_: Tacitus ID, nome stanza, URL stanza
 
 **Creatore**:
-L'Identità locale che crea un Gruppo ed emette con la propria chiave privata Suite `0x05` i certificati di appartenenza, le revoche e il certificato di scioglimento; è l'unico ruolo che può invitare Contatti dalla rubrica, annullare Inviti al Gruppo in attesa, rimuovere Membri del Gruppo ed eliminare il Gruppo.
-_Avoid_: Admin, moderatore, proprietario dell'account
+L’Identità che ha creato il Gruppo ed è il suo primo Proprietario. La sua Identità resta il punto di partenza per verificare i cambi di ruolo firmati.
+
+**Proprietario del Gruppo**:
+L’unico Membro del Gruppo che può nominare o retrocedere Amministratori, trasferire la proprietà ed eliminare il Gruppo. Può anche invitare e rimuovere Membri. Per uscire deve prima trasferire la proprietà a un altro Membro, diventando a sua volta un Membro senza privilegi.
+
+**Amministratore del Gruppo**:
+Un Membro autorizzato dal Proprietario a invitare Contatti, annullare Inviti e rimuovere Membri senza privilegi. Più Amministratori possono operare nello stesso Gruppo. Il ruolo termina con la retrocessione o l’uscita dal Gruppo. Quando il mittente perde il diritto di invitare, anche per trasferimento della proprietà, gli Inviti ancora in attesa vengono annullati. Le ammissioni già accettate restano valide.
 
 **Invito al Gruppo**:
-La proposta esplicita emessa dal Creatore verso un Contatto in rubrica, corredata dal certificato firmato per quello specifico Gruppo ed epoca; resta in attesa (accodata fino a 7 giorni se l'invitato è offline) finché il Contatto invitato non accetta o rifiuta oppure finché il Creatore non annulla.
+La proposta esplicita emessa dal Proprietario o da un Amministratore verso un Contatto in rubrica, corredata dal certificato firmato per quello specifico Gruppo ed epoca; resta in attesa (accodata fino a 7 giorni se l'invitato è offline) finché il Contatto invitato non accetta o rifiuta oppure finché l’Invito non viene annullato.
 _Avoid_: Intento di contatto, richiesta di amicizia, link pubblico
 
 **Membro del Gruppo**:
-Un'Identità locale autorizzata da un certificato firmato dal Creatore a partecipare a un Gruppo; i Membri del Gruppo non Creatore scambiano Messaggi cifrati (dal vivo o via coda offline), osservano la presenza online/offline degli altri Membri e possono uscire volontariamente dal Gruppo, senza poter invitare o rimuovere altri partecipanti.
+L’Identità ammessa con un certificato firmato all’ingresso. Il cambio di Proprietario o Amministratore conserva il certificato, la cronologia cifrata e la partecipazione.
 _Avoid_: Follower, iscritto, partecipante anonimo
 
 **Sender Key**:
@@ -110,9 +115,12 @@ _Avoid_: Cartelle chat, preferiti sul server
 
 ## Note architetturali
 
+- [Gli allegati asincroni](../docs/adr/0005-asynchronous-attachments.md) usano il contenuto cifrato `chat.attachment` e blocchi HTTP cifrati da massimo 1 MiB. L’app conserva i punti di ripresa e i blocchi locali in IndexedDB v4 sotto la stessa protezione della cronologia. Dopo lo sblocco e il drenaggio della coda riparte dal primo blocco mancante. In chat privata chiede il consenso prima di scaricare. Nei Gruppi verifica appartenenza, revoche e preferenze. I file possono pesare fino a 32 MiB in privato o 10 MiB nei Gruppi.
+
+- **Distribuzione delle chiavi di gruppo**. Dopo la creazione o la rotazione di una Sender Key il client attende fino a cinque secondi per inviarla ai dispositivi online dei Membri abilitati. Per inviare serve comunque una distribuzione riuscita verso almeno un Membro remoto verificato. Un dispositivo che completa lo scambio dopo la scadenza può leggere solo i messaggi successivi alla distribuzione.
 - **Persistenza IndexedDB v4 partizionata, App Lock 600k e stato crittografico fuori da Redux**: `sessioniSicureAttive` (`PeerSession` SIGMA-PQ + Hybrid DH/KEM Double Ratchet) e `sessioniGruppoAttive` (`GroupSenderKey`, `GroupReceiverKey`, sessioni pairwise) vivono in memoria WASM dietro il solo adapter `protocolAdapter.ts` (`frontend/src/infrastructure/protocol/protocolAdapter.ts`, con helper RAII `.free()`) e vengono serializzati (`exportStateJson` / `importStateJson`) nella partizione cifrata `meta` dell'object store `partitions` del database `tacitus-v3` v4 (`idbConnection.ts`, `statePartitions.ts`, `snapshotCodec.ts`, `localPersistence.ts`). Il Provider di Identità (`identityProvider.ts`) conserva la chiave `ECDSA P-256` WebCrypto non esportabile accanto al seme `32 B` `ML-DSA-65` sigillato con `storageKey` `AES-256-GCM`. Le cronologie sono partizionate in `conv:<tacitusId>`, `group:<groupId>` e `saved` con dirty tracking referenziale (`diffDirtyPartitions`), coalescing su `enqueueStateSave`, migrazione trasparente v3→v4 e `rewrapEncryptedState` atomico per App Lock (`appLock.ts`, `PBKDF2-HMAC-SHA-256` a `600.000` iterazioni con retrocompatibilità legacy `210.000` iterazioni) su `partitions`, `snapshot` e `assets` (`encryptedAssetStore.ts` con indice cifrato `asset-scope-index`); Redux conserva solo gli indicatori serializzabili di stato (`'assente' | 'negoziazione' | 'pronta'`, `prontiPerGruppo`).
 - **Composition root `ApplicationPorts`, grafo aciclico (`rootReducer.ts`) e PoW su Web Worker**: `rootReducer.ts` (`frontend/src/application/store/rootReducer.ts`) disaccoppia gli slice dallo store assicurando 0 cicli di import in tutto `frontend/src/`. `applicationPorts.ts` (`frontend/src/application/runtime/applicationPorts.ts`) e le factory `createAppStore` / `createTestStore` in `store.ts` iniettano identità, relay, sessioni sicure/di gruppo, persistenza, visibilità viewport e clock nei listener applicativi (`sessioniSicureListeners`, `messaggiListeners`, `gruppiListeners`, `dispositiviSyncListeners`, `persistenzaListeners`), eliminando la dipendenza da singleton globali nei test multi-store. Il calcolo Proof-of-Work SHA-256 per `contact.request` è scaricato in `powWorker.ts` tramite `powSolver.ts` (con fallback sincrono trasparente).
 - **Nickname mutabile e broadcast in tempo reale**: `useGestioneIdentitaLocale.cambiaNickname` firma `nicknameUpdatePayload(tacitusId, nickname, updatedAt)` con firma composita Suite `0x05` (`signNicknameUpdate`), attende `identity.nickname.updated`, aggiorna il solo campo `nickname` in IndexedDB (`updateStoredIdentityNickname`, senza toccare `identityNickname` o chiavi), aggiorna Redux/Gruppi tramite `applyLocalNicknameUpdate.ts` e propaga il delta `identita.nickname` ai dispositivi gemelli via HLC CRDT; `useRelayConnection` applica `identity.nickname.updated`, `contact.nickname.updated` e `group.member.nickname.updated` in tempo reale preservando i campi immutabili di verifica (`ricevutaRiconnessione.nickname`, `creatoreIdentityNickname`), mentre `GroupConversation` e `useRicercaMessaggi` risolvono dinamicamente i nomi dai membri e dai contatti correnti.
-- **Contratto wire V5, drenaggio coda e riparazione vocale EBML WebM**: al boot autenticato `useIdentitaLocale` ripristina le sessioni idonee prima di aprire il WebSocket. `sessioniSicureListeners` bufferizza i `handshake.received` fino a `queue.drained` affinché i messaggi accodati vengano decifrati sul Double Ratchet ibrido persistito, poi avvia eventuali handshake mancanti (tie-breaker `ownId < peerId`). `messaggiListeners` e `gruppiListeners` (modulare in `listeners/gruppi/`) effettuano rollback ottimistico (`messaggioNonInviato` / `messaggioGruppoNonInviato`) su errori come `offline_queue_full`, mantenendo gli Album foto rigorosamente online-only. L'adapter wire (`relayFrame.ts`, `relayConnection.ts`) è verificato contro la fixture condivisa `protocol/contracts/wire_v5_golden.json` (`"v": 5`, 41 frame client, 61 frame server, 25 limiti, 15 codici errore), inclusi `device.pairing.publish`/`fetch`, il chunking di `contact.reconnect.sync` (≤ 8/frame), la paginazione di `group.revocations.sync` (≤ 16/frame), la segnalazione chiamate WebRTC (`call.*` / `group.call.*`, fino a 8 partecipanti) e i campi `media_token` / `ice_servers` in `auth.ready` per l'upload/download cifrato E2EE dei messaggi vocali (`voice_blobs`, max 2 MiB, TTL 7 giorni, `/api/v5/media/voice`). La riproduzione vocale normalizza gli header EBML/WebM di MediaRecorder (durata e ricerca affidabili su tutti i browser) tramite `voiceWebmRepair.ts` (`frontend/src/infrastructure/media/voiceWebmRepair.ts`), mentre `TransferStatusIndicator` nel composer compatta lo stato dei trasferimenti media/file attivi.
+- **Contratto wire V5, drenaggio coda e riparazione vocale EBML WebM**: al boot autenticato `useIdentitaLocale` ripristina le sessioni idonee prima di aprire il WebSocket. `sessioniSicureListeners` bufferizza i `handshake.received` fino a `queue.drained` affinché i messaggi accodati vengano decifrati sul Double Ratchet ibrido persistito, poi avvia eventuali handshake mancanti (tie-breaker `ownId < peerId`). `messaggiListeners` e `gruppiListeners` (modulare in `listeners/gruppi/`) effettuano rollback ottimistico (`messaggioNonInviato` / `messaggioGruppoNonInviato`) su errori come `offline_queue_full`, con ripresa degli allegati asincroni dopo lo sblocco e il drenaggio della coda. L'adapter wire (`relayFrame.ts`, `relayConnection.ts`) è verificato contro la fixture condivisa `protocol/contracts/wire_v5_golden.json` (`"v": 5`, 42 frame client, 62 frame server, 27 limiti, 15 codici errore), inclusi `device.pairing.publish`/`fetch`, il chunking di `contact.reconnect.sync` (≤ 8/frame), la paginazione di `group.revocations.sync` (≤ 16/frame), la segnalazione chiamate WebRTC (`call.*` / `group.call.*`, fino a 8 partecipanti) e i campi `media_token` / `ice_servers` in `auth.ready` per l'upload/download cifrato E2EE dei messaggi vocali (`voice_blobs`, max 2 MiB, TTL 7 giorni, `/api/v5/media/voice`). La riproduzione vocale normalizza gli header EBML/WebM di MediaRecorder (durata e ricerca affidabili su tutti i browser) tramite `voiceWebmRepair.ts` (`frontend/src/infrastructure/media/voiceWebmRepair.ts`), mentre `TransferStatusIndicator` nel composer compatta lo stato dei trasferimenti media/file attivi.
 - **Chiamate dual-track E2EE, SFrame v5 e architettura `CallStateSink`**: le chiamate 1-a-1 e di Gruppo supportano flussi simultanei webcam + condivisione schermo cifrati con **SFrame v5** (`AES-256-GCM` + `HKDF-SHA-384`, verificato contro `protocol/contracts/sframe_v5_vectors.json`, con subkey separate `'audio' | 'video' | 'screen'` in `sframeCodec.ts`, `sframeWorker.ts` e `sframeKeyCoordinator.ts`). L'orchestratore delle chiamate è decomposto dietro il port `CallStateSink` (`reduxCallStateSink.ts`, `callCoordinator.ts` e moduli coesi ≤ 900 LOC in `frontend/src/infrastructure/calls/` e `frontend/src/ui/calls/` senza alcuna dipendenza `infrastructure/ -> application/`). Ogni tile video/schermo in `CallStage` offre il menu contestuale `CallTileContextMenu` posizionato dentro `.call-stage` (compatibile con schermo intero e Liquid Glass) per il controllo locale di adattamento (`Adatta`/`Riempi`) e gestione della vista.
 - **PWA pura, CSS semantico modulare, Web Push e Fitness 1–9**: Tacitus opera esclusivamente come PWA pura senza shell Tauri (`frontend/public/manifest.webmanifest`, `/sw.js`, `webPush.ts` per registrazione, verifica VAPID, `push.subscribe` / `push.unsubscribe` e suggerimento standalone su iOS). Il design system usa CSS semantico modulare (`index.css` → `styles/tokens.css`, `base.css`, `shell.css`, `conversation.css`, `overlays.css`, `voice.css`, `calls.css`, `glass.css`) con caricamento lazy di `styles/themes/evangelion.css` e dei font `retro`/`evangelion` (`theme.ts`, `themeFonts.ts`), primitive headless `radix-ui` confinate in `ui/kit/vendor/`, `PhotoDropzone.tsx` su drag-and-drop HTML5 nativo, shell conversazionale condivisa `ConversationShell.tsx`, invarianti zero-layout-shift verificati da `themeLayoutStability.test.ts` e **Fitness 1–9** automatizzati (`frontend/src/__test__/architectureFitness.test.ts`: chiusura `domain/`, aciclicità `persistence/`, isolamento WASM in `infrastructure/protocol/`, disciplina UI adapter e dipendenze, invarianti `AGENTS.md`, divieto `infrastructure/ -> application/`, 0 cicli import Tarjan SCC, divieto `*Manager`/`*Helpers` e tetto ≤ 900 LOC su `calls/`, budget binario WASM ≤ 650 KiB e 0 usi di `ECDH` classico in `security/` e `secure-session/`).

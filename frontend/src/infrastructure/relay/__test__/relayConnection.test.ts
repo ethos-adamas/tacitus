@@ -120,7 +120,13 @@ describe('Connessione Relay', () => {
     expect(JSON.parse(socket.sent[0])).toMatchObject({
       v: 5,
       type: 'auth.respond',
-      features: ['reconnect_receipt', 'groups', 'offline_delivery'],
+      features: [
+        'reconnect_receipt',
+        'groups',
+        'offline_delivery',
+        'group_roles',
+        'async_attachments',
+      ],
     });
     expect(JSON.parse(socket.sent[1]).tacitus_ids).toEqual([
       identity.tacitusId,

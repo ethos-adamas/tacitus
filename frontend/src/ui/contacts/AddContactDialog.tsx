@@ -7,13 +7,16 @@ import {
   type FormEvent,
   type ReactElement,
 } from 'react';
-import { ClipboardPaste } from 'lucide-react';
+import { parseTacitusId } from '../../domain/tacitusId';
+import { startQrScanner } from '../../infrastructure/devices/qrScanner';
+import { ClipboardPaste, ScanQrCode } from 'lucide-react';
 import { useRelazioni } from '../../application/hooks/useRelazioni';
 import { avvisoMostrato } from '../../application/store/feedbackSlice';
 import { useDispatch, useSelector } from '../../application/store/hooks';
 import {
   canReadClipboard,
   extractTacitusIdInput,
+  parseContactLinkHash,
   readTextFromClipboard,
 } from '../../infrastructure/contacts/contactLink';
 import { Button } from '../kit/Button';
@@ -54,6 +57,34 @@ const AddContactDialogBody = ({
     };
   }, []);
 
+  const preview = useRef<HTMLVideoElement>(null);
+  const [scanning, setScanning] = useState(false);
+  const toggleScan = () => {
+    setSubmitError(undefined);
+    if (!scanning) setTacitusIdInserito('');
+    setScanning(!scanning);
+  };
+  useEffect(() => {
+    if (!scanning || !preview.current) return;
+    const fail = (message: string) => {
+      setScanning(false);
+      setSubmitError(message);
+    };
+    const receive = (raw: string) => {
+      try {
+        const id = raw.includes('#')
+          ? parseContactLinkHash(new URL(raw).hash)
+          : parseTacitusId(raw);
+        if (!id) throw new Error();
+        setTacitusIdInserito(id);
+        setScanning(false);
+      } catch {
+        fail('Inquadra un codice QR di contatto Tacitus.');
+      }
+    };
+    return startQrScanner(preview.current, receive, fail);
+  }, [scanning]);
+
   const canPaste = canReadClipboard();
   const isOnline = connection === 'online';
   const connectionStatus =
@@ -73,6 +104,7 @@ const AddContactDialogBody = ({
     .join(' ');
 
   const changeTacitusId = (event: ChangeEvent<HTMLInputElement>) => {
+    setScanning(false);
     setTacitusIdInserito(event.target.value);
     if (submitError) setSubmitError(undefined);
   };
@@ -118,6 +150,7 @@ const AddContactDialogBody = ({
   };
 
   const handlePaste = () => {
+    setScanning(false);
     void pasteClipboard();
   };
 
@@ -170,12 +203,29 @@ const AddContactDialogBody = ({
             type="submit"
             form="add-contact-form"
             variant="primary"
-            disabled={submitting || !isOnline}>
+            disabled={submitting || !isOnline || scanning}>
             {submitting ? 'Invio…' : 'Aggiungi'}
           </Button>
         </div>
       }>
       <form id="add-contact-form" onSubmit={submit} noValidate>
+        <Button
+          type="button"
+          disabled={submitting}
+          aria-expanded={scanning}
+          onClick={toggleScan}>
+          <ScanQrCode size={18} />
+          {scanning ? 'Annulla scansione' : 'Scansiona codice QR'}
+        </Button>
+        {scanning && (
+          <video
+            ref={preview}
+            className="device-qr-preview"
+            muted
+            playsInline
+            aria-label="Anteprima fotocamera"
+          />
+        )}
         <div className="add-contact-field">
           <div className="add-contact-label-row">
             <label htmlFor={inputId}>Tacitus ID</label>

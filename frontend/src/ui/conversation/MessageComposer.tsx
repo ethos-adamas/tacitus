@@ -8,6 +8,10 @@ import {
   type ReactNode,
   type RefObject,
 } from 'react';
+import {
+  type SavePersonalAlbum,
+  sostituisciFoto,
+} from '../../application/album/anteprimeAlbum';
 import { annullaAlbum } from '../../application/album/trasferimentiAlbum';
 import { annullaAlbumGruppo } from '../../application/album/trasferimentiAlbumGruppo';
 import {
@@ -29,6 +33,8 @@ import { AlbumPreview, AlbumTransferStatus } from './Album';
 import AttachmentMenu, {
   type ShareContactAttachmentConfig,
 } from './AttachmentMenu';
+import { EditComposer } from './EditComposer';
+import { useMessageEdit } from './useMessageEdit';
 import ReplyBanner from './ReplyBanner';
 import TransferStatusIndicator from './TransferStatusIndicator';
 import {
@@ -93,6 +99,7 @@ const MentionOption = ({
     <button
       type="button"
       id={id}
+      data-private
       role="option"
       aria-selected={selected}
       className={
@@ -128,7 +135,14 @@ type CommonMessageComposerProps = {
   onVoiceError?: (message: string) => void;
 };
 
+type PersonalTarget = {
+  scope: 'salvati';
+  tacitusId: TacitusId;
+  onDirectPhotos: SavePersonalAlbum;
+  onDirectFile: (file: File, caption?: string) => void;
+};
 type TransferTarget =
+  | PersonalTarget
   | { scope: 'contatto'; tacitusId: TacitusId }
   | { scope: 'gruppo'; tacitusId: GroupId };
 
@@ -148,15 +162,11 @@ type MessageComposerProps = CommonMessageComposerProps &
         photosDisabled?: boolean;
         photosDisabledTitle?: string;
       }
-    | {
+    | (Omit<PersonalTarget, 'scope'> & {
         allowPhotos: 'direct';
         photosDisabled?: boolean;
-        photoTitle?: string;
-        fileTitle?: string;
-        onDirectPhotos: (files: File[]) => void;
-        onDirectFile: (file: File) => void;
-        onDirectAttachmentError: (reason: unknown) => void;
-      }
+        photosDisabledTitle?: string;
+      })
     | {
         allowPhotos: false;
         scope?: 'contatto' | 'gruppo';
@@ -219,7 +229,7 @@ const PhotoMessageComposer = ({
     onFiles,
     onFilesError,
     onRemove,
-    onSend: sendAlbum,
+    onSend: submitAlbum,
     photosDisabled,
     preparing,
     sendDisabled,
@@ -227,12 +237,22 @@ const PhotoMessageComposer = ({
   } = useAnteprimaAlbum(
     target.tacitusId,
     disabled || Boolean(forcePhotosDisabled),
-    target.scope,
+    target.scope === 'salvati' ? target.onDirectPhotos : target.scope,
   );
   const albumProgress = useSelector(
     state => state.album.progresso[target.tacitusId],
   );
   const photoInputRef = useRef<HTMLInputElement>(null);
+  const [caption, setCaption] = useState('');
+  const [albumScope, setAlbumScope] = useState(target.tacitusId);
+  if (albumScope !== target.tacitusId || (!foto.length && caption)) {
+    setAlbumScope(target.tacitusId);
+    setCaption('');
+  }
+  const sendAlbum = useCallback(() => {
+    if (caption.trim()) submitAlbum(caption.trim());
+    else submitAlbum();
+  }, [caption, submitAlbum]);
   const hasReadyAlbum = foto.length > 0 && !sendDisabled;
   const valueRef = useRef(value);
   useEffect(() => {
@@ -244,7 +264,7 @@ const PhotoMessageComposer = ({
     if (hasReadyAlbum) {
       sendAlbum();
     }
-    if (hasText) {
+    if (hasText && (!hasReadyAlbum || !caption.trim())) {
       onSend();
     }
   };
@@ -274,14 +294,19 @@ const PhotoMessageComposer = ({
       }
       event.preventDefault();
       sendAlbum();
-      if (valueRef.current.trim().length > 0) {
+      if (valueRef.current.trim().length > 0 && !caption.trim()) {
         onSend();
       }
     };
     window.addEventListener('keydown', handleWindowEnter);
     return () => window.removeEventListener('keydown', handleWindowEnter);
-  }, [hasReadyAlbum, onSend, sendAlbum]);
+  }, [hasReadyAlbum, onSend, sendAlbum, caption]);
 
+  const dropDisabled =
+    isVoiceActive ||
+    disabled ||
+    Boolean(forcePhotosDisabled) ||
+    (photosDisabled && !preparing);
   const canAddMorePhotos =
     !photosDisabled &&
     !preparing &&
@@ -289,6 +314,8 @@ const PhotoMessageComposer = ({
     !isVoiceActive &&
     foto.length < MAX_IMAGES;
 
+  const editPhoto = (id: string, bytes: Uint8Array) =>
+    sostituisciFoto(target.tacitusId, id, bytes);
   const handleAddMorePhotos = () => {
     if (!canAddMorePhotos) {
       return;
@@ -297,6 +324,7 @@ const PhotoMessageComposer = ({
   };
 
   const handleAbortAlbumSend = () => {
+    if (target.scope === 'salvati') return;
     if (target.scope === 'gruppo') {
       annullaAlbumGruppo(target.tacitusId);
     } else {
@@ -308,31 +336,49 @@ const PhotoMessageComposer = ({
     inputRef.current?.focus({ preventScroll: true });
   };
 
-  const handleSendFile = (file: File) => {
+  const handleSendFile = (file: File, caption?: string) => {
+    if (target.scope === 'salvati') return target.onDirectFile(file, caption);
     if (target.scope === 'gruppo') {
-      void inviaFileGruppo(target.tacitusId, file);
+      void inviaFileGruppo(
+        target.tacitusId,
+        file,
+        ...(caption ? [caption] : []),
+      );
     } else {
-      void inviaFileContatto(target.tacitusId, file);
+      void inviaFileContatto(
+        target.tacitusId,
+        file,
+        ...(caption ? [caption] : []),
+      );
     }
   };
-  const shareContact: ShareContactAttachmentConfig =
-    target.scope === 'gruppo'
-      ? { scope: 'gruppo', targetId: target.tacitusId, disabled }
-      : { scope: 'contatto', targetId: target.tacitusId, disabled };
+  const shareContact: ShareContactAttachmentConfig | undefined =
+    target.scope === 'salvati'
+      ? undefined
+      : target.scope === 'gruppo'
+        ? { scope: 'gruppo', targetId: target.tacitusId, disabled }
+        : { scope: 'contatto', targetId: target.tacitusId, disabled };
 
   const attachment: ReactNode = (
     <>
       <AttachmentMenu
         photosDisabled={photosDisabled}
-        photoTitle={photosDisabledTitle}
+        photoTitle={
+          target.scope === 'salvati' ? 'Salva foto' : photosDisabledTitle
+        }
         photoInputRef={photoInputRef}
         onFiles={onFiles}
         filesDisabled={photosDisabled}
-        fileTitle={photosDisabledTitle ?? 'Allega file'}
+        fileTitle={
+          target.scope === 'salvati'
+            ? 'Salva file'
+            : (photosDisabledTitle ?? 'Allega file')
+        }
         onFile={handleSendFile}
         shareContact={shareContact}
       />
-      {!sending &&
+      {target.scope !== 'salvati' &&
+        !sending &&
         (target.scope === 'gruppo' ? (
           <TransferStatusIndicator
             scope="gruppo"
@@ -359,7 +405,7 @@ const PhotoMessageComposer = ({
 
   return (
     <div className="message-composer" ref={rootRef}>
-      {target.scope === 'gruppo' ? (
+      {target.scope === 'salvati' ? null : target.scope === 'gruppo' ? (
         <AlbumTransferStatus scope="gruppo" tacitusId={target.tacitusId} />
       ) : (
         <AlbumTransferStatus scope="contatto" tacitusId={target.tacitusId} />
@@ -373,16 +419,22 @@ const PhotoMessageComposer = ({
         progress={albumProgress}
         canAddMore={canAddMorePhotos}
         onAddMore={handleAddMorePhotos}
-        onAbortSend={handleAbortAlbumSend}
+        onAbortSend={
+          target.scope === 'salvati' ? undefined : handleAbortAlbumSend
+        }
+        personal={target.scope === 'salvati'}
         onDismissFocus={handleRestoreInputFocus}
+        onEdit={editPhoto}
         onRemove={onRemove}
         onCancel={onCancel}
+        caption={caption}
+        onCaption={setCaption}
         onSend={sendAlbum}
       />
       {replyBanner}
       {mentionMenu}
       <PhotoDropzone
-        disabled={photosDisabled || isVoiceActive}
+        disabled={dropDisabled}
         onFiles={onFiles}
         onFile={handleSendFile}
         onFilesError={onFilesError}>
@@ -403,8 +455,8 @@ const PhotoMessageComposer = ({
           ariaActiveDescendant={ariaActiveDescendant}
           onBeforeKeyDown={onBeforeKeyDown}
           onCursorChange={onCursorChange}
-          onFiles={photosDisabled ? undefined : onFiles}
-          onFilesError={photosDisabled ? undefined : onFilesError}
+          onFiles={dropDisabled ? undefined : onFiles}
+          onFilesError={dropDisabled ? undefined : onFilesError}
           onFocus={onFocusInput}
           onEscapeWhenIdle={onEscapeWhenIdle}
           onChange={onChange}
@@ -445,6 +497,16 @@ const MessageComposer = (props: MessageComposerProps) => {
     voiceDisabled,
   } = props;
 
+  const edit = useMessageEdit(
+    props.allowPhotos === false
+      ? undefined
+      : props.allowPhotos === 'direct'
+        ? { scope: 'salvati' }
+        : props.scope === 'gruppo'
+          ? { scope: 'gruppo', groupId: props.tacitusId }
+          : { scope: 'contatto', tacitusId: props.tacitusId },
+    props.disabled,
+  );
   const voiceEnabled = onSendVoice !== undefined;
   const effectiveVoiceDisabled =
     !voiceEnabled || (voiceDisabled ?? props.disabled);
@@ -672,6 +734,13 @@ const MessageComposer = (props: MessageComposerProps) => {
   const handleMentionKeyDown = (
     event: KeyboardEvent<HTMLTextAreaElement>,
   ): boolean => {
+    if (
+      !isVoiceActive &&
+      !props.value &&
+      !props.replyTo &&
+      edit.onKeyDown(event)
+    )
+      return true;
     if (!mentionMenuOpen || event.nativeEvent.isComposing) return false;
     if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
       event.preventDefault();
@@ -727,6 +796,14 @@ const MessageComposer = (props: MessageComposerProps) => {
     </div>
   ) : undefined;
 
+  if (edit.current && !isVoiceActive)
+    return (
+      <EditComposer
+        edit={edit.current}
+        theme={props.theme}
+        disabled={props.disabled}
+      />
+    );
   if (props.allowPhotos === false) {
     return (
       <div className="message-composer" ref={composerRootRef}>
@@ -756,62 +833,17 @@ const MessageComposer = (props: MessageComposerProps) => {
     );
   }
 
-  if (props.allowPhotos === 'direct') {
-    const directPhotosDisabled =
-      props.disabled || Boolean(props.photosDisabled);
-    const directAttachment: ReactNode = (
-      <AttachmentMenu
-        photosDisabled={directPhotosDisabled}
-        photoTitle={props.photoTitle ?? 'Aggiungi foto'}
-        onFiles={props.onDirectPhotos}
-        filesDisabled={directPhotosDisabled}
-        fileTitle={props.fileTitle ?? 'Allega file'}
-        onFile={props.onDirectFile}
-      />
-    );
-    return (
-      <div className="message-composer" ref={composerRootRef}>
-        {replyBanner}
-        {mentionMenu}
-        <PhotoDropzone
-          disabled={directPhotosDisabled || isVoiceActive}
-          onFiles={props.onDirectPhotos}
-          onFile={props.onDirectFile}
-          onFilesError={props.onDirectAttachmentError}>
-          <EmojiComposer
-            value={props.value}
-            maxLength={props.maxLength}
-            placeholder={props.placeholder}
-            disabled={props.disabled}
-            theme={props.theme}
-            attachment={directAttachment}
-            isRecording={isVoiceActive}
-            recordingBar={voiceRecordingBar}
-            rightAction={defaultRightAction}
-            inputRef={inputRef}
-            ariaControls={mentionMenuOpen ? mentionListboxId : undefined}
-            ariaExpanded={mentionMenuOpen}
-            ariaActiveDescendant={activeMentionDescendant}
-            onBeforeKeyDown={handleMentionKeyDown}
-            onCursorChange={handleCursorChange}
-            onFiles={directPhotosDisabled ? undefined : props.onDirectPhotos}
-            onFilesError={
-              directPhotosDisabled ? undefined : props.onDirectAttachmentError
-            }
-            onFocus={onFocusInput}
-            onEscapeWhenIdle={escapeCancelReply}
-            onChange={handleComposerChange}
-            onSend={props.onSend}
-          />
-        </PhotoDropzone>
-      </div>
-    );
-  }
-
   const target: TransferTarget =
-    props.scope === 'gruppo'
-      ? { scope: 'gruppo', tacitusId: props.tacitusId }
-      : { scope: 'contatto', tacitusId: props.tacitusId };
+    props.allowPhotos === 'direct'
+      ? {
+          scope: 'salvati',
+          tacitusId: props.tacitusId,
+          onDirectPhotos: props.onDirectPhotos,
+          onDirectFile: props.onDirectFile,
+        }
+      : props.scope === 'gruppo'
+        ? { scope: 'gruppo', tacitusId: props.tacitusId }
+        : { scope: 'contatto', tacitusId: props.tacitusId };
 
   return (
     <PhotoMessageComposer

@@ -54,9 +54,13 @@ describe('Sessioni Gruppo (Sender Keys + Pairwise SIGMA-I)', () => {
       );
     }
 
-    const drain = async () => {
+    const drain = async (defer?: TacitusId) => {
       while (queue.length > 0) {
-        const packet = queue.shift()!;
+        const index = queue.findIndex(
+          packet => packet.fromId !== defer && packet.toId !== defer,
+        );
+        if (index < 0) break;
+        const packet = queue.splice(index, 1)[0];
         const target = managers.get(packet.toId);
         const targetIdentity = identityById.get(packet.toId);
         if (!target || !targetIdentity) continue;
@@ -72,6 +76,117 @@ describe('Sessioni Gruppo (Sender Keys + Pairwise SIGMA-I)', () => {
 
     return { managers, drain };
   };
+
+  it('al rientro attende la distribuzione della nuova SenderKey anche al membro online più lento', async () => {
+    // Given: Carol viene rimossa e riammessa, Alice e Bob sono online.
+    const groupId = parseGroupId(generateGroupId());
+    const { managers, drain } = setupNetwork([alice, bob, carol]);
+    const a = managers.get(alice.tacitusId)!;
+    const b = managers.get(bob.tacitusId)!;
+    const c = managers.get(carol.tacitusId)!;
+    const online = {
+      [alice.tacitusId]: ['legacy'],
+      [bob.tacitusId]: ['legacy'],
+      [carol.tacitusId]: ['legacy'],
+    };
+    const sync = () => {
+      a.sincronizzaMembri(
+        alice,
+        groupId,
+        [bob.tacitusId, carol.tacitusId],
+        online,
+      );
+      b.sincronizzaMembri(
+        bob,
+        groupId,
+        [alice.tacitusId, carol.tacitusId],
+        online,
+      );
+      c.sincronizzaMembri(
+        carol,
+        groupId,
+        [alice.tacitusId, bob.tacitusId],
+        online,
+      );
+    };
+    sync();
+    await drain();
+    a.sincronizzaMembri(alice, groupId, [bob.tacitusId], online);
+    b.sincronizzaMembri(bob, groupId, [alice.tacitusId], online);
+    c.eliminaGruppo(groupId);
+    await drain();
+    // When: si completa per primo lo scambio tra Carol e Bob.
+    sync();
+    await drain(alice.tacitusId);
+    expect(c.prontaPairwise(groupId, bob.tacitusId)).toBe(true);
+    expect(c.prontaPairwise(groupId, alice.tacitusId)).toBe(false);
+    // Then: la catena avanza solo dopo la distribuzione ad Alice.
+    expect(c.pronto(groupId)).toBe(false);
+    expect(() => c.cifraMessaggio(groupId, 'in anticipo', 1_000)).toThrow();
+    await drain();
+    expect(c.pronto(groupId)).toBe(true);
+    const body = c.cifraMessaggio(groupId, 'rientrata', 2_000);
+    for (const recipient of [a, b]) {
+      expect(
+        recipient.decifraMessaggio(groupId, carol.tacitusId, body).text,
+      ).toBe('rientrata');
+    }
+    for (const manager of managers.values()) manager.eliminaTutti();
+  });
+
+  it('dopo cinque secondi un dispositivo fermo non blocca quelli verificati e la chiave resta obbligatoria', async () => {
+    // Given: Alice non completa lo scambio, Bob e Carol hanno un canale verificato.
+    vi.useFakeTimers();
+    const groupId = parseGroupId(generateGroupId());
+    const { managers, drain } = setupNetwork([alice, bob, carol]);
+    try {
+      const a = managers.get(alice.tacitusId)!;
+      const b = managers.get(bob.tacitusId)!;
+      const c = managers.get(carol.tacitusId)!;
+      const online = {
+        [alice.tacitusId]: ['legacy'],
+        [bob.tacitusId]: ['legacy'],
+        [carol.tacitusId]: ['legacy'],
+      };
+      a.sincronizzaMembri(
+        alice,
+        groupId,
+        [bob.tacitusId, carol.tacitusId],
+        online,
+      );
+      b.sincronizzaMembri(
+        bob,
+        groupId,
+        [alice.tacitusId, carol.tacitusId],
+        online,
+      );
+      c.sincronizzaMembri(
+        carol,
+        groupId,
+        [alice.tacitusId, bob.tacitusId],
+        online,
+      );
+      await drain(alice.tacitusId);
+      // When: scade il tempo concesso alla distribuzione iniziale.
+      vi.advanceTimersByTime(4_999);
+      expect(c.pronto(groupId)).toBe(false);
+      vi.advanceTimersByTime(1);
+      // Then: Bob può leggere, Alice non può né inviare né decifrare.
+      expect(c.pronto(groupId)).toBe(true);
+      const body = c.cifraMessaggio(groupId, 'inviato', 5_000);
+      expect(b.decifraMessaggio(groupId, carol.tacitusId, body).text).toBe(
+        'inviato',
+      );
+      expect(a.pronto(groupId)).toBe(false);
+      expect(() => a.cifraMessaggio(groupId, 'senza chiave', 5_000)).toThrow();
+      expect(() =>
+        a.decifraMessaggio(groupId, carol.tacitusId, body),
+      ).toThrow();
+    } finally {
+      vi.useRealTimers();
+      for (const manager of managers.values()) manager.eliminaTutti();
+    }
+  });
 
   it('stabilisce sessioni pairwise di gruppo, distribuisce SenderKey, cifra una volta e decifra su più destinatari', async () => {
     // Given

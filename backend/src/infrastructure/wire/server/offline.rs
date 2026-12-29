@@ -117,6 +117,7 @@ impl FrameServer {
                 group_id,
                 group_name,
                 creator_id,
+                founder_id,
                 creator_nickname,
                 creator_identity_nickname,
                 creator_public_key,
@@ -126,6 +127,7 @@ impl FrameServer {
                 group_id: GroupId::from_str(&group_id).ok()?,
                 nome: NomeGruppo::parse(&group_name).ok()?,
                 creatore_id: TacitusId::from_str(&creator_id).ok()?,
+                fondatore_id: founder_id.map(|id| id.parse()).transpose().ok()?,
                 creatore_nickname: creator_nickname,
                 creatore_identity_nickname: creator_identity_nickname,
                 creatore_chiave_pubblica: URL_SAFE_NO_PAD.decode(creator_public_key).ok()?,
@@ -176,6 +178,7 @@ impl FrameServer {
                 group_id,
                 target_id,
                 epoch,
+                issuer_id,
                 revocation_signature,
             } if v == VERSIONE_PROTOCOLLO => {
                 let destinatario = TacitusId::from_str(&target_id).ok()?;
@@ -183,7 +186,9 @@ impl FrameServer {
                 Some(EventoSessione::MembroGruppoRimosso {
                     richiesta: None,
                     group_id: GroupId::from_str(&group_id).ok()?,
-                    revoca: RevocaGruppo::new(destinatario, epoch, firma).ok()?,
+                    revoca: RevocaGruppo::new(destinatario, epoch, firma)
+                        .ok()?
+                        .con_firmatario(issuer_id.map(|id| id.parse()).transpose().ok()?),
                 })
             }
             Self::GruppoSciolto {

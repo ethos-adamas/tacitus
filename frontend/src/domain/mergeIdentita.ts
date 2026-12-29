@@ -11,6 +11,7 @@ import {
   type Messaggio,
 } from './messaggi';
 import type { Blocco, Contatto, Relazione } from './relazioni';
+import { parseMessaggioSalvato } from './messaggiSalvati';
 import { parseTacitusId, type TacitusId } from './tacitusId';
 
 export { unisciMessaggiCronologici };
@@ -212,7 +213,7 @@ export const parseBundleMigrazione = (
     }
     const messaggiSalvati: Messaggio[] = [];
     for (const item of raw.messaggiSalvati) {
-      const parsedMessage = parseMessaggio(item);
+      const parsedMessage = parseMessaggioSalvato(item);
       if (!parsedMessage) return undefined;
       messaggiSalvati.push(parsedMessage);
     }

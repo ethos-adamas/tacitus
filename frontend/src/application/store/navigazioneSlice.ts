@@ -1,3 +1,4 @@
+import type { ChiaveChat } from '../../domain/elencoChat';
 import { createSlice, type PayloadAction } from '@reduxjs/toolkit';
 
 export type MessaggioDaRaggiungere = {
@@ -7,6 +8,7 @@ export type MessaggioDaRaggiungere = {
 };
 
 type NavigazioneState = {
+  selezioneChat?: Partial<Record<ChiaveChat, true>>;
   contattiRidotti: boolean;
   archivioAperto: boolean;
   messaggioDaRaggiungere?: MessaggioDaRaggiungere;
@@ -23,13 +25,27 @@ const navigazioneSlice = createSlice({
   name: 'navigazione',
   initialState,
   reducers: {
+    selezioneChatAvviata: state => {
+      state.selezioneChat = {};
+      state.contattiRidotti = false;
+    },
+    selezioneChatAlternata: (state, { payload }: PayloadAction<ChiaveChat>) => {
+      if (!state.selezioneChat) return;
+      if (state.selezioneChat[payload]) delete state.selezioneChat[payload];
+      else state.selezioneChat[payload] = true;
+    },
+    selezioneChatChiusa: state => {
+      delete state.selezioneChat;
+    },
     pannelloContattiAlternato: state => {
       state.contattiRidotti = !state.contattiRidotti;
     },
     pannelloContattiImpostato: (state, action: PayloadAction<boolean>) => {
+      if (action.payload) delete state.selezioneChat;
       state.contattiRidotti = action.payload;
     },
     vistaArchivioImpostata: (state, action: PayloadAction<boolean>) => {
+      delete state.selezioneChat;
       state.archivioAperto = action.payload;
     },
     navigazioneMessaggioRichiesta: (
@@ -50,6 +66,9 @@ const navigazioneSlice = createSlice({
 });
 
 export const {
+  selezioneChatAvviata,
+  selezioneChatAlternata,
+  selezioneChatChiusa,
   navigazioneMessaggioCompletata,
   navigazioneMessaggioRichiesta,
   pannelloContattiAlternato,

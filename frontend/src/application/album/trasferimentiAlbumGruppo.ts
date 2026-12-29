@@ -1,4 +1,9 @@
 import type { GroupId } from '../../domain/gruppi';
+import {
+  annullaAllegato,
+  inviaAllegato,
+  usaAllegatiAsincroni,
+} from '../transfers/allegati';
 import type { TacitusId } from '../../domain/tacitusId';
 import {
   CHUNK_BYTES,
@@ -235,13 +240,18 @@ export const annullaAlbumGruppo = (
   groupId?: GroupId,
   fromId?: TacitusId,
 ): void => {
+  if (groupId && !fromId && annullaAllegato(groupId)) return;
   groupAlbumController.cancel(groupId, fromId);
 };
 
 export const inviaAlbumGruppo = (
   groupId: GroupId,
   images: Uint8Array[],
-): Promise<boolean> => groupAlbumController.send(groupId, images);
+  caption?: string,
+): Promise<boolean> =>
+  usaAllegatiAsincroni()
+    ? inviaAllegato({ scope: 'gruppo', scopeId: groupId }, images, caption)
+    : groupAlbumController.send(groupId, images);
 
 export const riceviFrameAlbumGruppo = (
   groupId: GroupId,

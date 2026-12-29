@@ -303,13 +303,16 @@ describe('GroupConversation', () => {
 
   it('disabilita il controllo foto ma mantiene abilitato il compositore locale quando non pronto', () => {
     // Given / When
-    renderGroupConversation({
-      gruppo: makeGroup(),
-      presenze: { [bobId]: true },
-      onlineCount: 1,
-      pronto: false,
-      sonoCreatore: false,
-    });
+    renderGroupConversation(
+      {
+        gruppo: makeGroup(),
+        presenze: { [bobId]: true },
+        onlineCount: 1,
+        pronto: false,
+        sonoCreatore: false,
+      },
+      true,
+    );
 
     // Then
     expect(screen.getByText('Solo tu online')).toBeDefined();
@@ -375,7 +378,7 @@ describe('GroupConversation', () => {
     ).toBe(true);
   });
 
-  it('mantiene abilitato il compositore locale del gruppo sia online sia offline e disabilita le foto quando disconnesso', () => {
+  it('mantiene abilitato il compositore locale del gruppo sia online sia offline e accoda le foto quando disconnesso', () => {
     // Given / When: solo noi online con SenderKey pronta e relay online
     renderGroupConversation(
       {
@@ -395,7 +398,7 @@ describe('GroupConversation', () => {
 
     cleanup();
 
-    // When: relay non connesso -> compositore locale resta abilitato, foto disabilitate
+    // When: relay non connesso -> compositore locale resta abilitato, foto accodabili
     renderGroupConversation(
       {
         gruppo: makeGroup(),
@@ -420,7 +423,7 @@ describe('GroupConversation', () => {
           name: 'Aggiungi foto',
         }) as HTMLButtonElement
       ).disabled,
-    ).toBe(true);
+    ).toBe(false);
   });
 
   it('abilita foto, anteprima, AlbumGallery e PhotoViewer nei gruppi', async () => {
@@ -1103,7 +1106,7 @@ describe('GroupConversation', () => {
     );
   });
 
-  it('collega il pulsante microfono vocale nei gruppi (abilitato online, disabilitato offline o in sola lettura)', () => {
+  it('collega il pulsante microfono vocale nei gruppi attivi anche offline e lo disabilita in sola lettura', () => {
     // Given: gruppo attivo e relay online
     const { store } = renderGroupConversation(
       {
@@ -1122,11 +1125,12 @@ describe('GroupConversation', () => {
     }) as HTMLButtonElement;
     expect(micBtn.disabled).toBe(false);
 
-    // When: relay va offline -> disabilitato
+    // When il relay si disconnette
     act(() => {
       store.dispatch(relayDisconnesso());
     });
-    expect(micBtn.disabled).toBe(true);
+    // Then
+    expect(micBtn.disabled).toBe(false);
 
     // When: gruppo in sola lettura (rimosso) anche con relay online -> disabilitato
     cleanup();

@@ -28,6 +28,8 @@ import type { Tema } from '../../domain/preferenze';
 import { Smile } from 'lucide-react';
 import { Button } from '../kit/Button';
 import { TextArea } from '../kit/Fields';
+import { keyboardFormat } from './textFormats';
+import { FormatSelection } from './FormatSelection';
 import EmojiPicker from '../kit/EmojiPicker';
 
 type Props = {
@@ -120,6 +122,7 @@ const EmojiComposer = ({
   const [selected, setSelected] = useState(0);
   const rootRef = useRef<HTMLDivElement>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
+  const [hasSelection, setHasSelection] = useState(false);
   const selectionRef = useRef({ start: value.length, end: value.length });
   const searchRef = useRef(0);
   const sendTouchRef = useRef<
@@ -148,6 +151,7 @@ const EmojiComposer = ({
       start: textarea.selectionStart,
       end: textarea.selectionEnd,
     };
+    setHasSelection(textarea.selectionEnd > textarea.selectionStart);
     onCursorChange?.(textarea.selectionStart);
     if (
       suggestions.length > 0 &&
@@ -226,7 +230,41 @@ const EmojiComposer = ({
     }
   };
 
+  const formatSelection = (marker: string) => {
+    const { start, end } = selectionRef.current;
+    if (start === end || !value.slice(start, end).trim()) return;
+    const before = value.slice(0, start);
+    const after = value.slice(end);
+    const text = value.slice(start, end);
+    const wrapped = before.endsWith(marker) && after.startsWith(marker);
+    const next = wrapped
+      ? before.slice(0, -marker.length) + text + after.slice(marker.length)
+      : before +
+        text.replace(
+          /^(\s*)(.+?)(\s*)$/gm,
+          (_, left, inner, right) => left + marker + inner + marker + right,
+        ) +
+        after;
+    if (next.length > maxLength) return;
+    onChange(next);
+    setHasSelection(false);
+    focusAt(next.length - after.length + (wrapped ? marker.length : 0));
+  };
   const onKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
+    if (
+      (event.ctrlKey || event.metaKey) &&
+      !event.altKey &&
+      !event.nativeEvent.isComposing &&
+      event.currentTarget.selectionStart !== event.currentTarget.selectionEnd
+    ) {
+      const marker = keyboardFormat(event.key);
+      if (marker) {
+        event.preventDefault();
+        rememberSelection();
+        formatSelection(marker);
+        return;
+      }
+    }
     if (onBeforeKeyDown?.(event)) {
       return;
     }
@@ -289,6 +327,7 @@ const EmojiComposer = ({
       start: textarea.selectionStart,
       end: textarea.selectionEnd,
     };
+    setHasSelection(false);
     onChange(textarea.value);
     onCursorChange?.(textarea.selectionStart);
     void updateSuggestions(textarea.value, textarea.selectionStart);
@@ -479,6 +518,9 @@ const EmojiComposer = ({
     <div
       className={`composer${attachment ? '' : ' composer-no-attachment'}${isRecording ? ' composer-recording' : ''}${recordingLocked ? ' composer-recording-locked' : ''}`}
       ref={rootRef}>
+      {hasSelection && value && !disabled && !isRecording && (
+        <FormatSelection apply={formatSelection} />
+      )}
       {visibleSuggestions.length > 0 && (
         <div
           id={emojiListboxId}
@@ -529,6 +571,7 @@ const EmojiComposer = ({
           </Button>
           <div className="message-input">
             <TextArea
+              data-private-edit
               ref={setTextareaRef}
               aria-label="Messaggio"
               enterKeyHint="send"

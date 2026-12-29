@@ -94,6 +94,12 @@ const TimelineHarness = <T extends Messaggio | MessaggioGruppo>({
           showTimestamp={true}
           highlighted={false}
           reactionsDisabled={false}
+          selected={timeline.actions?.selected.has(message.id)}
+          onSelect={
+            timeline.actions?.selected.size
+              ? timeline.actions.toggle
+              : undefined
+          }
           handlers={timeline.bubbleHandlers}
         />
       ))}
@@ -120,6 +126,75 @@ describe('useConversationTimeline — doppio click risposta e copia foto da menu
     vi.useRealTimers();
     vi.unstubAllGlobals();
     vi.restoreAllMocks();
+  });
+
+  it('seleziona dal menu e copia più messaggi in ordine cronologico', async () => {
+    // Given
+    const copy = vi.fn().mockResolvedValue(undefined);
+    vi.stubGlobal('navigator', {
+      ...navigator,
+      clipboard: { writeText: copy },
+    });
+    const messages: Messaggio[] = ['primo', 'secondo'].map((testo, i) => ({
+      id: testo,
+      direzione: 'ricevuto',
+      creatoIl: i + 1,
+      testo,
+    }));
+    render(
+      <Provider store={createTestStore()}>
+        <TimelineHarness kind="contatto" scopeId={bobId} messages={messages} />
+      </Provider>,
+    );
+    // When
+    fireEvent.contextMenu(screen.getByText('secondo'));
+    fireEvent.click(screen.getByRole('button', { name: 'Seleziona' }));
+    fireEvent.click(
+      screen.getAllByRole('button', { name: 'Seleziona messaggio' })[0],
+    );
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'Copia testo' }));
+    });
+    // Then
+    expect(copy).toHaveBeenCalledExactlyOnceWith('primo\nsecondo');
+    expect(
+      screen.queryByRole('toolbar', { name: 'Messaggi selezionati' }),
+    ).toBeNull();
+  });
+
+  it('risponde con lo swipe sulla bolla e lascia il bordo e lo scorrimento verticale alla navigazione', () => {
+    // Given
+    const onReply = vi.fn();
+    const message: Messaggio = {
+      id: 'touch',
+      direzione: 'ricevuto',
+      testo: 'Scorri qui',
+      creatoIl: 42,
+    };
+    render(
+      <Provider store={createTestStore()}>
+        <TimelineHarness
+          kind="contatto"
+          scopeId={bobId}
+          messages={[message]}
+          onReplyDirect={onReply}
+        />
+      </Provider>,
+    );
+    const text = screen.getByText('Scorri qui');
+    const swipe = (x: number, dy: number) => {
+      const start = { pointerType: 'touch', clientX: x, clientY: 120 };
+      fireEvent.pointerDown(text, start);
+      const end = { ...start, clientX: x + 90, clientY: 120 + dy };
+      fireEvent.pointerMove(text, end);
+      fireEvent.pointerUp(text, end);
+    };
+    // When
+    swipe(10, 0);
+    swipe(65, 150);
+    swipe(65, 2);
+    // Then
+    expect(onReply).toHaveBeenCalledExactlyOnceWith(message);
   });
 
   it('attiva la risposta con doppio click su messaggi 1:1 e di gruppo, pulendo la selezione testo', () => {

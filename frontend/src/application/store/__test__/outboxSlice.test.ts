@@ -42,6 +42,37 @@ const makeContactMessage = (
 });
 
 describe('outboxSlice', () => {
+  it('non perde una registrazione locale quando arriva un altro messaggio a coda piena', () => {
+    // Given
+    const recording: OutboxItem = {
+      id: 'registrazione',
+      kind: 'contatto.registrazione',
+      contattoId: ALICE_ID,
+      creatoIl: 1,
+      mimeType: 'audio/webm',
+      durationMs: 500,
+      waveform: [12],
+    };
+    const state = outboxReducer(
+      undefined,
+      outboxCaricata([
+        recording,
+        ...Array.from({ length: MAX_OUTBOX_ITEMS - 1 }, (_, index) =>
+          makeContactMessage('m' + index),
+        ),
+      ]),
+    );
+    // When
+    const next = outboxReducer(
+      state,
+      outboxAccodata(makeContactMessage('nuovo')),
+    );
+    // Then
+    expect(next.items[0]).toEqual(recording);
+    expect(next.items).toEqual(state.items);
+    expect(next.items).toHaveLength(MAX_OUTBOX_ITEMS);
+  });
+
   it('accoda senza duplicati su id, applica il limite massimo di 500 voci e carica slice delimitato', () => {
     // Given
     const initialOverflow = Array.from({ length: 505 }, (_, index) =>
@@ -73,10 +104,10 @@ describe('outboxSlice', () => {
       testo: 'aggiornato',
     });
 
-    // When: aggiunge un nuovo elemento oltre la soglia -> scarta il più vecchio
+    // When a coda piena un nuovo elemento non può scartare i messaggi precedenti
     state = outboxReducer(state, outboxAccodata(makeContactMessage('msg-505')));
     expect(state.items).toHaveLength(MAX_OUTBOX_ITEMS);
-    expect(state.items[0].id).toBe('msg-6');
+    expect(state.items[0].id).toBe('msg-5');
   });
 
   it('rimuove singole voci e pulisce selettivamente per contatto, per gruppo o tutto', () => {

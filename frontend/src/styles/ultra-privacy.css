@@ -1,0 +1,36 @@
+/* Opaque tiles replace pixels completely. Keep the original box and hit area. */
+body[data-ultra-privacy] [data-private]:not([data-revealed]) {
+  color: transparent !important;
+  -webkit-text-fill-color: transparent !important;
+  text-shadow: none !important;
+  background:
+    conic-gradient(
+        from 90deg,
+        var(--hover) 25%,
+        transparent 0 50%,
+        var(--hover) 0 75%,
+        transparent 0
+      )
+      0 0 / 12px 12px,
+    var(--line) !important;
+  cursor: pointer;
+  transition: none !important;
+  -webkit-user-select: none;
+  user-select: none;
+}
+
+body[data-ultra-privacy] [data-private]:not([data-revealed]) *,
+body[data-ultra-privacy] [data-private]:not([data-revealed])::before,
+body[data-ultra-privacy] [data-private]:not([data-revealed])::after {
+  visibility: hidden !important;
+  pointer-events: none !important;
+}
+
+body[data-ultra-privacy] [data-private-edit]:not(:focus),
+body[data-privacy-background] [data-private-edit] {
+  color: transparent !important;
+  -webkit-text-fill-color: transparent !important;
+  text-shadow: none !important;
+  background: var(--line) !important;
+  transition: none !important;
+}

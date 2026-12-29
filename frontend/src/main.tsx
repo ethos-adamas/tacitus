@@ -22,6 +22,10 @@ applyTheme(
   ),
 );
 startPerformanceMonitor();
+if (import.meta.env.PROD && 'serviceWorker' in navigator) {
+  // Offline startup must be independent of notification permission.
+  void navigator.serviceWorker.register('/sw.js').catch(() => undefined);
+}
 await initProtocol();
 
 createRoot(document.getElementById('root')!).render(

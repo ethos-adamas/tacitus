@@ -1,3 +1,4 @@
+import { disposizioneMessaggio, stessoBlocco } from '../../domain/cronologia';
 import {
   lazy,
   memo,
@@ -50,6 +51,7 @@ import { contactField } from '../contacts/contactField';
 import { groupStatusPresentation } from '../contacts/statusLabels';
 import ConversationShell from '../conversation/ConversationShell';
 import MessageBubbleRow from '../conversation/MessageBubbleRow';
+import { PendingVoiceRecordings } from '../conversation/PendingVoiceRecordings';
 import MessageComposer, {
   type MentionCandidate,
 } from '../conversation/MessageComposer';
@@ -281,6 +283,7 @@ const GroupConversationContent = ({
   ready,
 }: GroupConversationContentProps) => {
   const connection = useSelector(state => state.connessioneRelay);
+  const privacy = useSelector(state => state.preferenzeChat.ultraPrivacy);
   const theme = useSelector(state => state.tema.effettivo);
   const contatti = useSelector(state => state.relazioni.contatti);
   const ownId = useSelector(state =>
@@ -344,7 +347,10 @@ const GroupConversationContent = ({
   const composerPlaceholder = composerDisabled
     ? 'Solo lettura'
     : 'Scrivi un messaggio…';
-  const photosDisabled = composerDisabled || !ready || connection !== 'online';
+  const photosDisabled =
+    composerDisabled ||
+    (connection === 'online' && !ready) ||
+    Object.keys(group.membri).length < 2;
   const photosDisabledTitle =
     !composerDisabled && photosDisabled
       ? 'Le foto possono essere inviate quando la connessione è pronta'
@@ -654,7 +660,7 @@ const GroupConversationContent = ({
           className="contact-settings-trigger icon-button"
           onClick={timeline.openSettings}
           aria-label="Impostazioni del gruppo"
-          title={`Opzioni di ${group.nome}`}>
+          title={privacy ? 'Opzioni chat' : `Opzioni di ${group.nome}`}>
           <Ellipsis size={22} aria-hidden="true" />
         </Button>
       }
@@ -744,19 +750,19 @@ const GroupConversationContent = ({
       onJumpUnreadReaction={handleJumpUnreadReaction}
       history={timeline.visibleMessages.map((message, index) => {
         const prev =
-          index === 0
-            ? timeline.previousBoundaryMessage
-            : timeline.visibleMessages[index - 1];
+          timeline.visibleMessages[index - 1] ??
+          timeline.previousBoundaryMessage;
         const next =
           timeline.visibleMessages[index + 1] ?? timeline.nextBoundaryMessage;
+        const layout = disposizioneMessaggio(
+          prev,
+          message,
+          next,
+          timeline.firstUnreadId,
+        );
         const showSender =
           message.direzione === 'ricevuto' &&
-          (!prev ||
-            prev.direzione !== 'ricevuto' ||
-            prev.mittenteId !== message.mittenteId);
-        const showTimestamp =
-          next?.direzione !== message.direzione ||
-          next?.mittenteId !== message.mittenteId;
+          (!stessoBlocco(prev, message) || layout.firstUnread);
         return (
           <MessageBubbleRow
             key={message.id}
@@ -795,7 +801,13 @@ const GroupConversationContent = ({
                   )
                 : undefined
             }
-            showTimestamp={showTimestamp}
+            {...layout}
+            selected={timeline.actions.selected.has(message.id)}
+            onSelect={
+              timeline.actions.selected.size
+                ? timeline.actions.toggle
+                : undefined
+            }
             pinned={pinnedMessageIds.has(message.id)}
             highlighted={timeline.highlightedMessageId === message.id}
             highlightRanges={timeline.rangesByMessageId?.get(message.id)}
@@ -831,7 +843,9 @@ const GroupConversationContent = ({
           <p role="status" className="group-readonly-banner">
             Il gruppo è stato eliminato: puoi solo leggere i messaggi.
           </p>
-        ) : undefined
+        ) : (
+          <PendingVoiceRecordings scopeId={group.groupId} group />
+        )
       }
       composer={
         <GroupConversationComposer
@@ -851,7 +865,7 @@ const GroupConversationContent = ({
           onChange={onDraftChange}
           onSend={onSend}
           onSendVoice={onSendVoice}
-          voiceDisabled={composerDisabled || connection !== 'online'}
+          voiceDisabled={composerDisabled}
         />
       }
     />

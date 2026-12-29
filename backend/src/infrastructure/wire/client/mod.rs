@@ -11,7 +11,7 @@ use crate::domain::{
     dispositivi::{
         CertificatoDispositivo, DeviceId, PasskeyIdentita, RevocaDispositivo, TipoSyncDispositivo,
     },
-    gruppi::{GroupId, NomeGruppo, RevocaGruppo, TipoPayloadPairwiseGruppo},
+    gruppi::{GroupId, ModificaRuolo, NomeGruppo, RevocaGruppo, TipoPayloadPairwiseGruppo},
     identita::{Nickname, TacitusId},
     relay::{CorpoCifrato, RichiestaId, TipoPayload},
     relazioni::{RicevutaRiconnessione, RispostaRichiestaContatto},
@@ -38,6 +38,7 @@ pub const TIPI_FRAME_CLIENT_WIRE: &[&str] = &[
     "group.invite.send",
     "group.invite.cancel",
     "group.invite.respond",
+    "group.roles.update",
     "group.member.remove",
     "group.delete",
     "group.leave",
@@ -162,6 +163,11 @@ pub enum FrameClient {
         richiesta: RichiestaId,
         group_id: GroupId,
         accettato: bool,
+    },
+    AggiornaRuoloGruppo {
+        richiesta: RichiestaId,
+        group_id: GroupId,
+        modifica: ModificaRuolo,
     },
     RimuoviMembroGruppo {
         richiesta: RichiestaId,
@@ -313,6 +319,7 @@ impl FrameClient {
             | Self::InviaInvitoGruppo { richiesta, .. }
             | Self::AnnullaInvitoGruppo { richiesta, .. }
             | Self::RispondiInvitoGruppo { richiesta, .. }
+            | Self::AggiornaRuoloGruppo { richiesta, .. }
             | Self::RimuoviMembroGruppo { richiesta, .. }
             | Self::EliminaGruppo { richiesta, .. }
             | Self::AbbandonaGruppo { richiesta, .. }
@@ -380,6 +387,8 @@ enum FrameClientWire {
     AnnullaInvitoGruppo(gruppi::AnnullaInvitoGruppoWire),
     #[serde(rename = "group.invite.respond")]
     RispondiInvitoGruppo(gruppi::RispondiInvitoGruppoWire),
+    #[serde(rename = "group.roles.update")]
+    AggiornaRuoloGruppo(gruppi::AggiornaRuoloGruppoWire),
     #[serde(rename = "group.member.remove")]
     RimuoviMembroGruppo(gruppi::RimuoviMembroGruppoWire),
     #[serde(rename = "group.delete")]
@@ -448,6 +457,7 @@ impl FrameClientWire {
             Self::InviaInvitoGruppo(w) => w.v,
             Self::AnnullaInvitoGruppo(w) => w.v,
             Self::RispondiInvitoGruppo(w) => w.v,
+            Self::AggiornaRuoloGruppo(w) => w.v,
             Self::RimuoviMembroGruppo(w) => w.v,
             Self::EliminaGruppo(w) => w.v,
             Self::AbbandonaGruppo(w) => w.v,
@@ -542,6 +552,7 @@ pub fn parse_frame_client(value: &str) -> Result<FrameClient, ErroreFrame> {
         FrameClientWire::InviaInvitoGruppo(w) => gruppi::parse_invia_invito_gruppo(w),
         FrameClientWire::AnnullaInvitoGruppo(w) => gruppi::parse_annulla_invito_gruppo(w),
         FrameClientWire::RispondiInvitoGruppo(w) => gruppi::parse_rispondi_invito_gruppo(w),
+        FrameClientWire::AggiornaRuoloGruppo(w) => gruppi::parse_aggiorna_ruolo_gruppo(w),
         FrameClientWire::RimuoviMembroGruppo(w) => gruppi::parse_rimuovi_membro_gruppo(w),
         FrameClientWire::EliminaGruppo(w) => gruppi::parse_elimina_gruppo(w),
         FrameClientWire::AbbandonaGruppo(w) => gruppi::parse_abbandona_gruppo(w),
@@ -596,6 +607,7 @@ mod wire_coverage_tests {
             FrameClientWire::InviaInvitoGruppo(_) => "group.invite.send",
             FrameClientWire::AnnullaInvitoGruppo(_) => "group.invite.cancel",
             FrameClientWire::RispondiInvitoGruppo(_) => "group.invite.respond",
+            FrameClientWire::AggiornaRuoloGruppo(_) => "group.roles.update",
             FrameClientWire::RimuoviMembroGruppo(_) => "group.member.remove",
             FrameClientWire::EliminaGruppo(_) => "group.delete",
             FrameClientWire::AbbandonaGruppo(_) => "group.leave",
@@ -629,8 +641,8 @@ mod wire_coverage_tests {
         let unique: std::collections::HashSet<&str> =
             TIPI_FRAME_CLIENT_WIRE.iter().copied().collect();
 
-        // When / Then: count equals 41 with no duplicates
-        assert_eq!(TIPI_FRAME_CLIENT_WIRE.len(), 41);
+        // When / Then: count equals 42 with no duplicates
+        assert_eq!(TIPI_FRAME_CLIENT_WIRE.len(), 42);
         assert_eq!(unique.len(), TIPI_FRAME_CLIENT_WIRE.len());
     }
 }

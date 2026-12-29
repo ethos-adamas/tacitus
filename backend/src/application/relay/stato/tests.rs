@@ -649,6 +649,7 @@ impl crate::application::ports::archivio_relay::ArchivioGruppi for CountingArchi
                     nome: nome.clone(),
                     creatore_id: creatore_id.clone(),
                     creatore_identity_nickname: creatore_identity_nickname.map(str::to_owned),
+                    ruoli: Vec::new(),
                     membri: Vec::new(),
                     inviti: Vec::new(),
                     revoche: Vec::new(),
@@ -675,11 +676,11 @@ impl crate::application::ports::archivio_relay::ArchivioGruppi for CountingArchi
         &self,
         group_id: &GroupId,
         tacitus_id: &TacitusId,
-    ) -> Result<(), ErroreArchivio> {
+    ) -> Result<Vec<TacitusId>, ErroreArchivio> {
         if let Some(gruppo) = self.state.lock().unwrap().gruppi.get_mut(group_id) {
             gruppo.membri.retain(|m| &m.tacitus_id != tacitus_id);
         }
-        Ok(())
+        Ok(Vec::new())
     }
 
     fn salva_invito_gruppo(

@@ -1,3 +1,4 @@
+import { ensureLocalSpace } from './storageEstimate';
 import { MAX_VOICE_BLOB_BYTES } from '../../domain/messaggi';
 import type { LocalIdentity } from '../identity/localIdentityTypes';
 import {
@@ -15,6 +16,7 @@ import {
   isAppLockRecordPresentInMainDb,
 } from './appLockBarrier';
 import {
+  idbCommitBatch,
   isClearingLocalData,
   onDatabaseConnectionReset,
 } from './idbConnection';
@@ -64,15 +66,19 @@ let pendingVoiceCacheOps: Promise<void> = Promise.resolve();
 const toBuffer = (value: Uint8Array): Uint8Array<ArrayBuffer> =>
   new Uint8Array(value);
 
-const buildCacheKey = (identity: LocalIdentity, blobId: string): string =>
-  `${identity.tacitusId}:${blobId}`;
+const buildCacheKey = (
+  identity: LocalIdentity,
+  blobId: string,
+  queued: boolean,
+): string => `${queued ? 'pending:' : ''}${identity.tacitusId}:${blobId}`;
 
 const buildVoiceCacheAad = (
   identity: LocalIdentity,
   blobId: string,
+  queued: boolean,
 ): Uint8Array<ArrayBuffer> =>
   new TextEncoder().encode(
-    `tacitus/voice-cache/v1:${identity.tacitusId}:${blobId}`,
+    `tacitus/voice-cache/v1:${buildCacheKey(identity, blobId, queued)}`,
   );
 
 const isRecord = (value: unknown): value is Record<string, unknown> =>
@@ -279,7 +285,9 @@ const readAllCacheEntries = async (
 > => {
   const tx = db.transaction(VOICE_CACHE_STORE);
   const store = tx.objectStore(VOICE_CACHE_STORE);
-  const keys = await idbRequest(store.getAllKeys());
+  const keys = (await idbRequest(store.getAllKeys())).filter(
+    key => !String(key).startsWith('pending:'),
+  );
   if (keys.length === 0) return [];
   const values = await Promise.all(keys.map(key => idbRequest(store.get(key))));
   const entries: Array<{
@@ -431,7 +439,8 @@ export const rewrapCachedVoiceBlobs = async (
   await commitVoiceCacheBatch(db, updates);
 };
 
-export const loadCachedVoiceBlob = async (
+const loadVoiceBlob = async (
+  queued: boolean,
   identity: LocalIdentity,
   blobId: string,
 ): Promise<Uint8Array | undefined> => {
@@ -453,7 +462,7 @@ export const loadCachedVoiceBlob = async (
     }
   }
 
-  const cacheKey = buildCacheKey(identity, blobId);
+  const cacheKey = buildCacheKey(identity, blobId, queued);
   let raw: unknown;
   try {
     raw = await readCacheRecord(db, cacheKey);
@@ -501,7 +510,7 @@ export const loadCachedVoiceBlob = async (
       {
         name: 'AES-GCM',
         iv: toBuffer(iv),
-        additionalData: buildVoiceCacheAad(identity, blobId),
+        additionalData: buildVoiceCacheAad(identity, blobId, queued),
       },
       identity.storageKey,
       toBuffer(ct),
@@ -521,7 +530,8 @@ export const loadCachedVoiceBlob = async (
   }
 };
 
-export const saveCachedVoiceBlob = (
+const saveVoiceBlob = (
+  queued: boolean,
   identity: LocalIdentity,
   blobId: string,
   plaintext: Uint8Array,
@@ -574,6 +584,10 @@ export const saveCachedVoiceBlob = (
         }
         return;
       }
+      if (queued)
+        await ensureLocalSpace(
+          plaintext.byteLength + VOICE_CACHE_IV_BYTES + AES_GCM_TAG_BYTES,
+        );
       const db = await openVoiceCacheDb();
       if (isClearingLocalData()) {
         if (strict) {
@@ -609,7 +623,7 @@ export const saveCachedVoiceBlob = (
       );
       const maxBytes = Math.max(1, options?.maxBytes ?? MAX_CACHED_VOICE_BYTES);
       const updatedAt = options?.now ?? Date.now();
-      const cacheKey = buildCacheKey(identity, blobId);
+      const cacheKey = buildCacheKey(identity, blobId, queued);
       const iv = crypto.getRandomValues(new Uint8Array(VOICE_CACHE_IV_BYTES));
 
       try {
@@ -617,7 +631,7 @@ export const saveCachedVoiceBlob = (
           {
             name: 'AES-GCM',
             iv: toBuffer(iv),
-            additionalData: buildVoiceCacheAad(identity, blobId),
+            additionalData: buildVoiceCacheAad(identity, blobId, queued),
           },
           identity.storageKey,
           toBuffer(plaintext),
@@ -668,6 +682,12 @@ export const saveCachedVoiceBlob = (
           return;
         }
 
+        if (queued) {
+          // A recording is the only copy until the relay accepts the upload.
+          await commitVoiceCacheWrite(db, record, []);
+          return;
+        }
+
         const existing = (await readAllCacheEntries(db)).filter(
           entry => entry.key !== cacheKey,
         );
@@ -709,6 +729,40 @@ export const saveCachedVoiceBlob = (
   return op;
 };
 
+export const loadCachedVoiceBlob = (identity: LocalIdentity, blobId: string) =>
+  loadVoiceBlob(false, identity, blobId);
+export const saveCachedVoiceBlob = (
+  identity: LocalIdentity,
+  blobId: string,
+  bytes: Uint8Array,
+  options?: VoiceCacheSaveOptions,
+) => saveVoiceBlob(false, identity, blobId, bytes, options);
+
+export const loadQueuedVoiceBlob = (identity: LocalIdentity, id: string) =>
+  loadVoiceBlob(true, identity, id);
+export const saveQueuedVoiceBlob = (
+  identity: LocalIdentity,
+  id: string,
+  bytes: Uint8Array,
+) => saveVoiceBlob(true, identity, id, bytes, { strict: true });
+
+export const deleteQueuedVoiceBlob = (
+  identity: LocalIdentity,
+  id: string,
+): Promise<void> => {
+  const barrier = getActiveRewrapPromise();
+  const op = pendingVoiceCacheOps
+    .catch(() => undefined)
+    .then(async () => {
+      await barrier?.catch(() => undefined);
+      const db = await openVoiceCacheDb();
+      if (db && !isClearingLocalData())
+        await deleteSingleCacheKey(db, buildCacheKey(identity, id, true));
+    });
+  pendingVoiceCacheOps = op;
+  return op;
+};
+
 export const clearCachedVoiceBlobs = async (): Promise<void> => {
   await pendingVoiceCacheOps.catch(() => undefined);
   resetVoiceCacheConnection();
@@ -726,4 +780,75 @@ export const clearCachedVoiceBlobs = async (): Promise<void> => {
       resolve();
     }
   });
+};
+
+export const removeCachedVoices = (
+  identity: LocalIdentity,
+  ids: readonly string[],
+): Promise<void> => {
+  const barrier = getActiveRewrapPromise();
+  const generation = getRewrapGeneration();
+  const key = getActiveLockKey();
+  const op = pendingVoiceCacheOps
+    .catch(() => undefined)
+    .then(async () => {
+      await barrier?.catch(() => undefined);
+      const db = await openVoiceCacheDb();
+      if (
+        !db ||
+        (!key && (await isAppLockRecordPresentInMainDb())) ||
+        key !== getActiveLockKey() ||
+        generation !== getRewrapGeneration() ||
+        isClearingLocalData()
+      )
+        throw new Error(APP_LOCKED_ERROR_MESSAGE);
+      const deletes = ids
+        .filter(id => VOICE_BLOB_ID_PATTERN.test(id))
+        .map(id => buildCacheKey(identity, id, false));
+      await idbCommitBatch(db, [{ store: VOICE_CACHE_STORE, deletes }]);
+    });
+  pendingVoiceCacheOps = op;
+  return op;
+};
+
+export const measureCachedVoices = async (
+  identity: LocalIdentity,
+  signal?: AbortSignal,
+): Promise<Map<string, number>> => {
+  const sizes = new Map<string, number>();
+  await awaitPendingVoiceCacheOps();
+  const db = await openVoiceCacheDb();
+  if (!db) return sizes;
+  const keys = await idbRequest(
+    db
+      .transaction(VOICE_CACHE_STORE)
+      .objectStore(VOICE_CACHE_STORE)
+      .getAllKeys(),
+  );
+  const prefix = buildCacheKey(identity, '', false);
+  for (const key of keys) {
+    signal?.throwIfAborted();
+    if (typeof key !== 'string' || !key.startsWith(prefix)) continue;
+    const value = await readCacheRecord(db, key);
+    if (
+      !isRecord(value) ||
+      !hasValidCommonVoiceMeta(value) ||
+      value.cacheKey !== key ||
+      key !== buildCacheKey(identity, value.blobId, false)
+    )
+      continue;
+    if (value.ct instanceof Uint8Array && value.iv instanceof Uint8Array)
+      sizes.set(value.blobId, value.ct.byteLength + value.iv.byteLength);
+    else if (isLockWrappedSnapshot(value.locked)) {
+      const locked = value.locked;
+      sizes.set(
+        value.blobId,
+        locked instanceof Uint8Array
+          ? locked.byteLength
+          : locked.lockV1.ciphertext.byteLength +
+              locked.lockV1.nonce.byteLength,
+      );
+    }
+  }
+  return sizes;
 };

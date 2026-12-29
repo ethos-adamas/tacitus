@@ -224,6 +224,8 @@ const bestEffortSaveCache = async (
   }
 };
 
+export class VoiceUploadError extends Error {}
+
 export const prepareAndUploadVoiceMessage = async (
   identity: LocalIdentity,
   clip: RecordedVoiceClip,
@@ -236,8 +238,20 @@ export const prepareAndUploadVoiceMessage = async (
   const saveCacheFn = deps?.saveCachedVoiceBlob ?? saveCachedVoiceBlob;
 
   const encrypted = await encryptFn(clip.bytes);
-  const uploaded = await uploadFn(encrypted.ciphertext, deps?.clientOptions);
+  deps?.clientOptions?.signal?.throwIfAborted();
+  const uploaded = await uploadFn(
+    encrypted.ciphertext,
+    deps?.clientOptions,
+  ).catch((reason: unknown) => {
+    throw new VoiceUploadError(
+      reason instanceof Error
+        ? reason.message
+        : 'Caricamento del messaggio vocale non riuscito.',
+      { cause: reason },
+    );
+  });
 
+  deps?.clientOptions?.signal?.throwIfAborted();
   const vocale = buildValidatedVoiceMeta({
     blobId: uploaded.blobId,
     key: encrypted.key,

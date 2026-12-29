@@ -16,6 +16,7 @@ type ConfirmDialogProps = {
   trigger: ReactElement;
   title: string;
   description: string;
+  sensitive?: 'title' | 'description';
   confirmLabel: string;
   onConfirm: () => void | Promise<void>;
 };
@@ -23,6 +24,7 @@ type ConfirmDialogProps = {
 export const ConfirmDialog = ({
   confirmLabel,
   description,
+  sensitive,
   onConfirm,
   title,
   trigger,
@@ -70,10 +72,14 @@ export const ConfirmDialog = ({
       <AlertDialogPortal>
         <AlertDialogOverlay />
         <AlertDialogContent onOpenAutoFocus={focusCancel}>
-          <AlertDialogTitle className="alert-dialog-title">
+          <AlertDialogTitle
+            data-private={sensitive === 'title' ? true : undefined}
+            className="alert-dialog-title">
             {title}
           </AlertDialogTitle>
-          <AlertDialogDescription className="alert-dialog-description">
+          <AlertDialogDescription
+            data-private={sensitive === 'description' ? true : undefined}
+            className="alert-dialog-description">
             {description}
           </AlertDialogDescription>
           {error && <p role="alert">{error}</p>}

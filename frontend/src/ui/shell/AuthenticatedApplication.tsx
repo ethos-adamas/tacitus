@@ -1,3 +1,4 @@
+import { SavedReminder } from '../conversation/SavedReminder';
 import {
   type CSSProperties,
   useCallback,
@@ -33,12 +34,14 @@ import IncomingCallBanner from '../calls/IncomingCallBanner';
 import MiniCallBar from '../calls/MiniCallBar';
 import SiblingCallBanner from '../calls/SiblingCallBanner';
 import Conversation from '../conversation/Conversation';
+import { VoicePlaybackHost } from '../conversation/VoiceMessagePlayer';
 import SavedMessagesConversation from '../conversation/SavedMessagesConversation';
 import ConversationList from '../contacts/ConversationList';
 import Feedback from '../feedback/Feedback';
 import GroupConversation from '../groups/GroupConversation';
 import { usePhotoDropProtection } from '../kit/photoDropPolicy';
 import AppHeader from './AppHeader';
+import { UltraPrivacy } from './UltraPrivacy';
 import { useAutoLockTimer } from './useAutoLockTimer';
 import { useMobileChatHistory } from './useMobileChatHistory';
 import {
@@ -393,8 +396,10 @@ const AuthenticatedApplication = () => {
       onTouchMove={handleTouchMove}
       onTouchEnd={handleTouchEnd}
       onTouchCancel={handleTouchCancel}>
+      <UltraPrivacy />
       <AppHeader />
       <Feedback />
+      <SavedReminder />
       <CallAudioHost />
       {chiamataInArrivo && (
         <IncomingCallBanner
@@ -425,37 +430,39 @@ const AuthenticatedApplication = () => {
           onJoinCompanion={handleJoinGlobalSiblingCallCompanion}
         />
       )}
-      <section
-        className={`layout ${conversationOpen ? 'conversation-open' : ''}`}>
-        <ConversationList />
-        {!contactsCollapsed && (
-          <div
-            role="separator"
-            tabIndex={0}
-            aria-orientation="vertical"
-            aria-label="Ridimensiona elenco conversazioni"
-            aria-controls="conversation-list"
-            aria-valuemin={resizer.minWidth}
-            aria-valuemax={resizer.maxWidth}
-            aria-valuenow={resizer.effectiveSidebarWidth}
-            className="sidebar-resizer"
-            data-dragging={resizer.isDragging ? 'true' : undefined}
-            onPointerDown={resizer.handlePointerDown}
-            onPointerMove={resizer.handlePointerMove}
-            onPointerUp={resizer.handlePointerUp}
-            onPointerCancel={resizer.handlePointerCancel}
-            onDoubleClick={resizer.handleDoubleClick}
-            onKeyDown={resizer.handleKeyDown}
-          />
-        )}
-        {savedMessagesOpen ? (
-          <SavedMessagesConversation />
-        ) : activeGroupOpen ? (
-          <GroupConversation />
-        ) : (
-          <Conversation />
-        )}
-      </section>
+      <VoicePlaybackHost>
+        <section
+          className={`layout ${conversationOpen ? 'conversation-open' : ''}`}>
+          <ConversationList />
+          {!contactsCollapsed && (
+            <div
+              role="separator"
+              tabIndex={0}
+              aria-orientation="vertical"
+              aria-label="Ridimensiona elenco conversazioni"
+              aria-controls="conversation-list"
+              aria-valuemin={resizer.minWidth}
+              aria-valuemax={resizer.maxWidth}
+              aria-valuenow={resizer.effectiveSidebarWidth}
+              className="sidebar-resizer"
+              data-dragging={resizer.isDragging ? 'true' : undefined}
+              onPointerDown={resizer.handlePointerDown}
+              onPointerMove={resizer.handlePointerMove}
+              onPointerUp={resizer.handlePointerUp}
+              onPointerCancel={resizer.handlePointerCancel}
+              onDoubleClick={resizer.handleDoubleClick}
+              onKeyDown={resizer.handleKeyDown}
+            />
+          )}
+          {savedMessagesOpen ? (
+            <SavedMessagesConversation />
+          ) : activeGroupOpen ? (
+            <GroupConversation />
+          ) : (
+            <Conversation />
+          )}
+        </section>
+      </VoicePlaybackHost>
     </main>
   );
 };

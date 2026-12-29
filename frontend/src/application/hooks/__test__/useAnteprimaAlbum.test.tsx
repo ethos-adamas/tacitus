@@ -71,7 +71,7 @@ describe('useAnteprimaAlbum hook', () => {
       groupHook.result.current.onFiles([file]);
       groupHook.result.current.onSend();
       contactHook.result.current.onFiles([file]);
-      contactHook.result.current.onSend();
+      contactHook.result.current.onSend('Il mare');
     });
 
     // Then
@@ -88,7 +88,12 @@ describe('useAnteprimaAlbum hook', () => {
       [file],
       'contatto',
     );
-    expect(inviaAnteprimaMock).toHaveBeenNthCalledWith(2, PEER_ID, 'contatto');
+    expect(inviaAnteprimaMock).toHaveBeenNthCalledWith(
+      2,
+      PEER_ID,
+      'contatto',
+      'Il mare',
+    );
 
     // When: progresso attivo sul gruppo -> disabilita foto e invio
     act(() => {

@@ -61,6 +61,7 @@ const ChatResultRow = ({ active, chat, onSelect }: ChatResultRowProps) => {
     <Button
       type="button"
       variant="ghost"
+      data-private
       className={`global-search-chat-row${active ? ' selected' : ''}`}
       onClick={handleClick}>
       <span
@@ -123,6 +124,7 @@ const MessageResultRow = ({ active, hit, onSelect }: MessageResultRowProps) => {
     <Button
       type="button"
       variant="ghost"
+      data-private
       className={`global-search-hit${active ? ' selected' : ''}`}
       onClick={handleClick}>
       <span
@@ -264,9 +266,13 @@ const GlobalSearchPanel = ({
         <input
           ref={inputRef}
           type="search"
+          data-private-edit
           className="global-search-input"
           aria-label="Cerca in tutte le chat"
-          placeholder="Cerca messaggi o chat…"
+          placeholder="Chat, testo o da:nome"
+          title={
+            'Filtra per mittente con da:nome o da:"Nome Cognome" seguito dal testo'
+          }
           value={query}
           onChange={handleChange}
           onKeyDown={handleKeyDown}

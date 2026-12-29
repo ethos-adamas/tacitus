@@ -87,6 +87,8 @@ pub(super) struct LimitiUploadMedia {
     download: LimitiFinestraPerIdentita,
     sync_upload: LimitiFinestraPerIdentita,
     sync_download: LimitiFinestraPerIdentita,
+    attachment_upload: LimitiFinestraPerIdentita,
+    attachment_download: LimitiFinestraPerIdentita,
 }
 
 impl LimitiUploadMedia {
@@ -151,6 +153,90 @@ fn genera_blob_id() -> String {
     let mut bytes = [0_u8; 32];
     getrandom::fill(&mut bytes).expect("generatore casuale OS non disponibile");
     URL_SAFE_NO_PAD.encode(bytes)
+}
+
+fn autorizza_blocco(
+    stato: &StatoHttp,
+    headers: &HeaderMap,
+    now: i64,
+    upload: bool,
+) -> Result<(), StatusCode> {
+    if !stato.relay.operativo() {
+        return Err(StatusCode::SERVICE_UNAVAILABLE);
+    }
+    if !origine_opzionale_valida(headers, &stato.configurazione) {
+        return Err(StatusCode::FORBIDDEN);
+    }
+    let id = estrai_bearer_token(headers)
+        .and_then(|token| stato.media_tokens.verifica(token, now))
+        .ok_or(StatusCode::UNAUTHORIZED)?;
+    let (limiter, maximum) = if upload {
+        (&stato.limiti_media.attachment_upload, 80)
+    } else {
+        (&stato.limiti_media.attachment_download, 160)
+    };
+    limiter.ammetti(&id, Instant::now(), Duration::from_secs(60), maximum)
+}
+
+fn errore_autorizzazione_blocco(status: StatusCode) -> Response {
+    if status == StatusCode::TOO_MANY_REQUESTS {
+        (status, [("retry-after", "60")]).into_response()
+    } else {
+        status.into_response()
+    }
+}
+
+pub(super) async fn carica_blocco(
+    State(stato): State<StatoHttp>,
+    Path(digest): Path<String>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    let now = SqliteStore::now_unix_secs();
+    if let Err(status) = autorizza_blocco(&stato, &headers, now, true) {
+        return errore_autorizzazione_blocco(status);
+    }
+    let store = stato.relay.store().clone();
+    let result =
+        tokio::task::spawn_blocking(move || store.salva_blocco_allegato(&digest, &body, now)).await;
+    match result {
+        Ok(Ok(())) => StatusCode::NO_CONTENT,
+        Ok(Err(ErroreStorage::InvalidData)) => StatusCode::BAD_REQUEST,
+        Ok(Err(ErroreStorage::AttachmentStoreFull)) => StatusCode::INSUFFICIENT_STORAGE,
+        Ok(Err(ErroreStorage::PayloadTooLarge)) => StatusCode::PAYLOAD_TOO_LARGE,
+        _ => StatusCode::SERVICE_UNAVAILABLE,
+    }
+    .into_response()
+}
+
+pub(super) async fn scarica_blocco(
+    State(stato): State<StatoHttp>,
+    Path(digest): Path<String>,
+    headers: HeaderMap,
+) -> Response {
+    let now = SqliteStore::now_unix_secs();
+    if let Err(status) = autorizza_blocco(&stato, &headers, now, false) {
+        return errore_autorizzazione_blocco(status);
+    }
+    if digest.len() != 43 || !blob_id_valido(&digest) {
+        return StatusCode::NOT_FOUND.into_response();
+    }
+    let store = stato.relay.store().clone();
+    let result =
+        tokio::task::spawn_blocking(move || store.leggi_blocco_allegato(&digest, now)).await;
+    match result {
+        Ok(Ok(Some(bytes))) => (
+            StatusCode::OK,
+            [
+                (header::CONTENT_TYPE, "application/octet-stream"),
+                (header::CACHE_CONTROL, "no-store"),
+            ],
+            bytes,
+        )
+            .into_response(),
+        Ok(Ok(None)) => StatusCode::NOT_FOUND.into_response(),
+        _ => StatusCode::SERVICE_UNAVAILABLE.into_response(),
+    }
 }
 
 fn blob_id_valido(blob_id: &str) -> bool {

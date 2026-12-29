@@ -8,6 +8,7 @@ import {
   it,
   vi,
 } from 'vitest';
+import { payloadRuoloGruppo } from '../../../infrastructure/protocol/ruoliGruppo';
 import { initProtocolForTest } from '../../../infrastructure/protocol/initProtocolForTest';
 import {
   generateGroupId,
@@ -62,6 +63,7 @@ import {
   reazioneGruppoRichiesta,
   relayConnesso,
   relayDisconnesso,
+  ruoliGruppoRicevuti,
   revocheGruppoSincronizzateRicevute,
   statoCrittograficoAggiornato,
   statoGruppoRicevuto,
@@ -75,6 +77,7 @@ import {
   gruppoSincronizzatoUnito,
   gruppoStatoCambiato,
   invitoGruppoAccettazioneInviata,
+  invitoGruppoInviatoLocale,
   presenzeGruppiAzzerate,
   prontezzaGruppoCambiata,
   rispostaGruppoImpostata,
@@ -223,6 +226,127 @@ describe('Listener dei Gruppi', () => {
     );
     return { store, relay, sessioniGruppo };
   };
+
+  it('accetta una delega firmata, ignora una cessione falsa e verifica il nuovo proprietario senza cambiare certificato', async () => {
+    // Given
+    const { store } = setupStore(bob);
+    const groupId = parseGroupId(generateGroupId());
+    const doc = (identity: LocalIdentity) => ({
+      id: identity.tacitusId,
+      nickname: identity.nickname,
+      publicKey: toBase64Url(identity.publicKey),
+    });
+    const change = async (
+      azione: 'transfer' | 'promote' | 'demote',
+      revisione: number,
+      signer = alice,
+    ) => ({
+      proprietario: doc(alice),
+      destinatario: doc(bob),
+      azione,
+      revisione,
+      epocaMembro: 1,
+      firma: toBase64Url(
+        await sign(
+          signer,
+          payloadRuoloGruppo(
+            groupId,
+            alice.tacitusId,
+            bob.tacitusId,
+            azione,
+            revisione,
+            1,
+          ),
+        ),
+      ),
+    });
+    const firma = toBase64Url(
+      await sign(
+        alice,
+        groupMemberPayload(groupId, alice.tacitusId, bob.tacitusId, 1n, 'Team'),
+      ),
+    );
+    store.dispatch(
+      invitoGruppoDaVerificare({
+        groupId,
+        nome: 'Team',
+        creatoreId: alice.tacitusId,
+        creatoreNickname: alice.nickname,
+        creatorePublicKey: toBase64Url(alice.publicKey),
+        epoca: 1,
+        firma,
+      }),
+    );
+    store.dispatch(invitoGruppoAccettazioneInviata(groupId));
+    // When
+    const stato = {
+      groupId,
+      nome: 'Team',
+      creatoreId: alice.tacitusId,
+      membri: [alice, bob].map(({ nickname, tacitusId }) => ({
+        nickname,
+        tacitusId,
+        epoca: 1,
+      })),
+      revoche: [],
+      revisioneRuoli: 1,
+    };
+    store.dispatch(statoGruppoRicevuto(stato));
+    expect(store.getState().gruppi.perGruppo[groupId]).toBeUndefined();
+    store.dispatch(
+      ruoliGruppoRicevuti({ groupId, cambi: [await change('promote', 1)] }),
+    );
+    store.dispatch(statoGruppoRicevuto(stato));
+    store.dispatch(
+      invitoGruppoInviatoLocale({
+        groupId,
+        epocaCorrente: 2,
+        invito: {
+          tacitusId: mallory.tacitusId,
+          nickname: mallory.nickname,
+          epoca: 2,
+          firma,
+        },
+      }),
+    );
+    store.dispatch(
+      ruoliGruppoRicevuti({
+        groupId,
+        cambi: [await change('demote', 2, mallory)],
+      }),
+    );
+    // Then
+    const gruppo = () => store.getState().gruppi.perGruppo[groupId];
+    expect(gruppo().ruoli?.amministratori[bob.tacitusId]).toBe(1);
+    expect(gruppo().ruoli?.proprietarioId).toBe(alice.tacitusId);
+    expect(gruppo().invitatiInAttesa[mallory.tacitusId]).toBeDefined();
+    // Una sincronizzazione dopo la disconnessione può contenere in ordine revoca e cessione.
+    store.dispatch(
+      ruoliGruppoRicevuti({
+        groupId,
+        cambi: [await change('demote', 2), await change('transfer', 3)],
+      }),
+    );
+    expect(gruppo().invitatiInAttesa).toEqual({});
+    expect(gruppo().ruoli?.proprietarioId).toBe(bob.tacitusId);
+    expect(gruppo().certificatoMembro.firma).toBe(firma);
+    const sciogli = async (identity: LocalIdentity) =>
+      store.dispatch(
+        gruppoScioltoDaVerificare({
+          groupId,
+          firma: toBase64Url(
+            await sign(
+              identity,
+              groupDissolvePayload(groupId, identity.tacitusId),
+            ),
+          ),
+        }),
+      );
+    await sciogli(alice);
+    expect(gruppo().stato).toBe('attivo');
+    await sciogli(bob);
+    expect(gruppo().stato).toBe('eliminato');
+  });
 
   it('auto-rejoina i Gruppi attivi su relayConnesso, ri-sincronizza gli inviti pendenti del Creatore dopo group.state e salta rimossi/eliminati', async () => {
     // Given
@@ -767,6 +891,59 @@ describe('Listener dei Gruppi', () => {
     expect(eliminaSpy).toHaveBeenCalledWith(revokedGroupId);
     expect(eliminaSpy).toHaveBeenCalledWith(dissolvedGroupId);
     expect(relay.uniscitiAlGruppo).not.toHaveBeenCalled();
+  });
+
+  it('rivaluta la prontezza a scadenza anche senza nuovi frame e annulla l’attesa alla disconnessione', () => {
+    // Given: Alice attende la distribuzione in un gruppo attivo.
+    vi.useFakeTimers();
+    const groupId = parseGroupId(generateGroupId());
+    const { store, sessioniGruppo } = setupStore(alice);
+    try {
+      store.dispatch(
+        gruppoCreato({
+          groupId,
+          nome: 'Attesa',
+          creatoreId: alice.tacitusId,
+          stato: 'attivo',
+          epocaCorrente: 1,
+          certificatoMembro: {
+            creatoreNickname: alice.nickname,
+            creatorePublicKey: toBase64Url(alice.publicKey),
+            epoca: 1,
+            firma: 'sig',
+          },
+          membri: {},
+          invitatiInAttesa: {},
+          revoche: {},
+          messaggi: [],
+          bozza: '',
+          nonLetti: 0,
+        }),
+      );
+      const online = membroGruppoOnlineRicevuto({
+        groupId,
+        membro: { tacitusId: bob.tacitusId, nickname: bob.nickname, epoca: 1 },
+      });
+      const verifica = vi.spyOn(sessioniGruppo, 'pronto').mockReturnValue(true);
+      // When: il secondo dispositivo non risponde e non arrivano altri frame.
+      store.dispatch(online);
+      vi.advanceTimersByTime(4_999);
+      expect(store.getState().gruppi.prontiPerGruppo[groupId]).toBeFalsy();
+      vi.advanceTimersByTime(1);
+      // Then: il listener verifica nuovamente la sessione prima di sbloccare l'invio.
+      expect(verifica).toHaveBeenCalledWith(groupId);
+      expect(store.getState().gruppi.prontiPerGruppo[groupId]).toBe(true);
+      sessioniGruppo.eliminaGruppo(groupId);
+      store.dispatch(online);
+      store.dispatch(relayDisconnesso());
+      verifica.mockClear();
+      vi.advanceTimersByTime(5_000);
+      expect(verifica).not.toHaveBeenCalled();
+      expect(store.getState().gruppi.prontiPerGruppo[groupId]).toBeFalsy();
+    } finally {
+      vi.useRealTimers();
+      sessioniGruppo.eliminaTutti();
+    }
   });
 
   it('ri-sincronizza prontiPerGruppo se riceviPairwise fallisce e azzera la prontezza', async () => {
@@ -3187,7 +3364,9 @@ describe('risposte e reazioni E2EE nei Gruppi', () => {
     await flushAsync();
     await pumpAllPairwise();
 
-    // Then: outbox di Alpha si svuota automaticamente e cifraMessaggio viene inviato
+    // Then il messaggio resta nella coda di Alpha fino alla conferma
+    expect(alphaNode.store.getState().outbox.items).toHaveLength(1);
+    alphaNode.store.dispatch(messaggioGruppoConfermatoRelay('req-grp-flush'));
     expect(alphaNode.store.getState().outbox.items).toEqual([]);
     expect(alphaRelay.inviaMessaggioGruppo).toHaveBeenCalledTimes(1);
 
@@ -3361,8 +3540,10 @@ describe('risposte e reazioni E2EE nei Gruppi', () => {
     );
     await flushAsync();
 
-    // Then: outbox drenata e messaggio inviato
+    // Then il relay conferma il messaggio e la coda si svuota
     expect(relay.inviaMessaggioGruppo).toHaveBeenCalledTimes(1);
+    expect(store.getState().outbox.items).toHaveLength(1);
+    store.dispatch(messaggioGruppoConfermatoRelay('req-grp-ok'));
     expect(store.getState().outbox.items).toEqual([]);
 
     // When: invio dal vivo fallisce dentro cifraContenuto dopo l'inserimento ottimistico
@@ -3796,6 +3977,7 @@ describe('risposte e reazioni E2EE nei Gruppi', () => {
     // Given: store di gruppo con outbox abilitato temporaneamente disconnesso
     const outboxGroupId = parseGroupId(generateGroupId());
     const outboxRelay = createMockRelay();
+    vi.mocked(outboxRelay.inviaMessaggioGruppo).mockReturnValue('voice-ack');
     const outboxMw = createListenerMiddleware();
     const outboxSessions = createSessioniGruppo(
       (gId, toId, kind, body, toDeviceId) =>
@@ -3919,6 +4101,8 @@ describe('risposte e reazioni E2EE nei Gruppi', () => {
     await flushAsync();
 
     // Then
+    expect(outboxStore.getState().outbox.items).toHaveLength(1);
+    outboxStore.dispatch(messaggioGruppoConfermatoRelay('voice-ack'));
     expect(outboxStore.getState().outbox.items).toEqual([]);
     expect(encryptContentSpy).toHaveBeenCalledTimes(1);
     expect(outboxRelay.inviaMessaggioGruppo).toHaveBeenCalledWith(

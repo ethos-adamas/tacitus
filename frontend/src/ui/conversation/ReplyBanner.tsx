@@ -16,7 +16,7 @@ const ReplyBanner = ({ authorName, onCancel, replyTo }: ReplyBannerProps) => (
     aria-label="Risposta al messaggio"
     data-field={replyTo.senderId ? contactField(replyTo.senderId) : undefined}>
     <span className="reply-banner-bar" aria-hidden="true" />
-    <div className="reply-banner-content">
+    <div data-private className="reply-banner-content">
       <strong className="reply-banner-title">Rispondi a {authorName}</strong>
       <p className="reply-banner-excerpt">{replyTo.excerpt || 'Messaggio'}</p>
     </div>

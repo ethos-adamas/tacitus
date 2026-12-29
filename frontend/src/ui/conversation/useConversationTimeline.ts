@@ -21,6 +21,7 @@ import type { SearchChatKind } from '../../infrastructure/search/messageSearchIn
 import { useAlbumLightbox } from './useAlbumLightbox';
 import { useChatSearch } from './useChatSearch';
 import { useMessageContextTrigger } from './useMessageContextTrigger';
+import { useMessageActions } from './useMessageActions';
 import { useMessageJump } from './useMessageJump';
 import { useScrollToBottomOnKeyboard } from './useScrollToBottomOnKeyboard';
 import { useSmartConversationScroll } from './useSmartConversationScroll';
@@ -88,12 +89,28 @@ export const useConversationTimeline = <T extends Messaggio | MessaggioGruppo>({
   const registeredReplyHandlerRef = useRef<
     ((message: Messaggio | MessaggioGruppo) => void) | undefined
   >(undefined);
-  const effectiveReplyDisabled = replyDisabled ?? contextDisabled;
+  const actions = useMessageActions({
+    scopeId,
+    kind,
+    ownId,
+    messages,
+    disabled: contextDisabled,
+  });
+  const selecting = actions.selected.size > 0;
+  const effectiveReplyDisabled =
+    selecting || (replyDisabled ?? contextDisabled);
 
   useEffect(() => {
     onReplyRef.current = onReply;
   }, [onReply]);
 
+  const firstUnreadId = useSelector(state =>
+    kind === 'contatto'
+      ? state.conversazioni.primoNonLettoId
+      : kind === 'gruppo'
+        ? state.gruppi.primoNonLettoId
+        : undefined,
+  );
   const pendingJump = useSelector(state =>
     state.navigazione.messaggioDaRaggiungere?.scopeId === scopeId
       ? state.navigazione.messaggioDaRaggiungere
@@ -133,20 +150,23 @@ export const useConversationTimeline = <T extends Messaggio | MessaggioGruppo>({
   const { handleComposerFocus, scrollToBottom } =
     useScrollToBottomOnKeyboard(messagesRef);
 
-  const { highlightedMessageId, jumpToMessage, jumpToNextUnreadReaction } =
-    useMessageJump(messagesRef, scopeId, revealMessage);
+  const {
+    highlightedMessageId,
+    jumpToMessage,
+    jumpToNextUnreadReaction,
+    returnToPosition,
+  } = useMessageJump(messagesRef, scopeId, revealMessage);
 
   const {
     activeTarget,
     closeMenu,
     handleBackdropClick,
     handleContextMenu,
-    handlePointerCancel,
     handlePointerDown,
     handlePointerMove,
     handlePointerUp,
   } = useMessageContextTrigger({
-    disabled: contextDisabled,
+    disabled: contextDisabled || selecting,
     scopeKey: scopeId,
   });
 
@@ -307,6 +327,69 @@ export const useConversationTimeline = <T extends Messaggio | MessaggioGruppo>({
     [dispatch],
   );
 
+  const swipe = useRef<
+    { id: number; x: number; y: number; scope: string } | undefined
+  >(undefined);
+  const startSwipe = useCallback(
+    (event: ReactPointerEvent<HTMLElement>) => {
+      handleMessagePointerDown(event);
+      swipe.current = undefined;
+      if (
+        event.pointerType !== 'touch' ||
+        event.isPrimary === false ||
+        event.clientX < 32 ||
+        effectiveReplyDisabled ||
+        (event.target instanceof Element &&
+          event.target.closest(DOUBLE_CLICK_IGNORE_SELECTOR))
+      )
+        return;
+      swipe.current = {
+        id: event.pointerId,
+        x: event.clientX,
+        y: event.clientY,
+        scope: scopeId,
+      };
+    },
+    [effectiveReplyDisabled, handleMessagePointerDown, scopeId],
+  );
+
+  const moveSwipe = useCallback(
+    (event: ReactPointerEvent<HTMLElement>) => {
+      handlePointerMove(event);
+      const start = swipe.current;
+      if (!start || start.id !== event.pointerId) return;
+      const dx = event.clientX - start.x;
+      const dy = Math.abs(event.clientY - start.y);
+      if (dx < -10 || (dy > 12 && dy > dx)) {
+        swipe.current = undefined;
+        event.currentTarget.style.removeProperty('translate');
+      } else if (dx > 12)
+        event.currentTarget.style.translate = Math.min(48, dx / 2) + 'px';
+    },
+    [handlePointerMove],
+  );
+
+  const endSwipe = useCallback(
+    (event: ReactPointerEvent<HTMLElement>) => {
+      handlePointerUp(event);
+      const start = swipe.current;
+      swipe.current = undefined;
+      event.currentTarget.style.removeProperty('translate');
+      if (
+        !start ||
+        start.scope !== scopeId ||
+        start.id !== event.pointerId ||
+        activeTarget ||
+        event.type === 'pointercancel'
+      )
+        return;
+      const dx = event.clientX - start.x;
+      if (dx >= 64 && dx > Math.abs(event.clientY - start.y) * 1.6)
+        handleMessageDoubleClick(event);
+    },
+    [scopeId, activeTarget, handlePointerUp, handleMessageDoubleClick],
+  );
+
   const bubbleHandlers = useMemo<MessageBubbleHandlers>(
     () => ({
       onAlbumLoaded: rememberAlbum,
@@ -315,19 +398,18 @@ export const useConversationTimeline = <T extends Messaggio | MessaggioGruppo>({
       onToggleReaction: handleToggleReactionPill,
       onContextMenu: handleMessageContextMenu,
       onDoubleClick: handleMessageDoubleClick,
-      onPointerDown: handleMessagePointerDown,
-      onPointerMove: handlePointerMove,
-      onPointerUp: handlePointerUp,
-      onPointerCancel: handlePointerCancel,
+      onPointerDown: startSwipe,
+      onPointerMove: moveSwipe,
+      onPointerUp: endSwipe,
+      onPointerCancel: endSwipe,
     }),
     [
       handleJumpToMessage,
       handleMessageContextMenu,
       handleMessageDoubleClick,
-      handleMessagePointerDown,
-      handlePointerCancel,
-      handlePointerMove,
-      handlePointerUp,
+      startSwipe,
+      moveSwipe,
+      endSwipe,
       handleToggleReactionPill,
       openPhoto,
       rememberAlbum,
@@ -347,6 +429,7 @@ export const useConversationTimeline = <T extends Messaggio | MessaggioGruppo>({
 
   return {
     activeTarget,
+    actions,
     albums,
     boundedSearchIndex: search.boundedSearchIndex,
     bubbleHandlers,
@@ -355,6 +438,7 @@ export const useConversationTimeline = <T extends Messaggio | MessaggioGruppo>({
     closeMenu,
     closePhoto,
     closeSearch: search.closeSearch,
+    firstUnreadId,
     focusedAlbumImages,
     focusedMessage,
     focusedOwnReaction,
@@ -385,6 +469,7 @@ export const useConversationTimeline = <T extends Messaggio | MessaggioGruppo>({
     previousBoundaryMessage,
     rangesByMessageId: search.rangesByMessageId,
     registerReplyHandler,
+    returnToPosition,
     searchFocusTrigger: search.searchFocusTrigger,
     searchHits: search.searchHits,
     searchHitsCount: search.searchHits.length,

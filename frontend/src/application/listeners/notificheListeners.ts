@@ -1,3 +1,4 @@
+import { isChatSilenziata } from '../../domain/preferenze';
 import {
   chiaveChatContatto,
   chiaveChatGruppo,
@@ -64,7 +65,10 @@ export const registerNotificheListeners = (
     actionCreator: notificaMessaggioRichiesta,
     effect: async ({ payload }, { dispatch, getState }) => {
       const state = getState() as Partial<RootState>;
-      if (isChatArchiviata(state, chiaveChatContatto(payload))) {
+      if (
+        isChatArchiviata(state, chiaveChatContatto(payload)) ||
+        isChatSilenziata(state.preferenzeChat?.silenziaContatti[payload])
+      ) {
         return;
       }
       await inviaNotifica(

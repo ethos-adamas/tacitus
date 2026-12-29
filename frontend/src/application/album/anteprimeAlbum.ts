@@ -26,7 +26,11 @@ import type { AppStore, RootState } from '../store/rootReducer';
 import { inviaAlbum } from './trasferimentiAlbum';
 import { inviaAlbumGruppo } from './trasferimentiAlbumGruppo';
 
-type AlbumScope = 'contatto' | 'gruppo';
+export type SavePersonalAlbum = (
+  images: Uint8Array[],
+  caption?: string,
+) => Promise<boolean>;
+export type AlbumScope = 'contatto' | 'gruppo' | SavePersonalAlbum;
 type AlbumScopeId = TacitusId | GroupId;
 type FotoAnteprima = {
   id: string;
@@ -38,6 +42,8 @@ type RecordAnteprima = {
   foto: FotoAnteprima[];
   view: readonly { id: string; src: string }[];
   preparazione?: symbol;
+  pending?: File[];
+  batchSize?: number;
   invio?: symbol;
 };
 
@@ -114,15 +120,24 @@ const requireScopeReady = (
   scopeId: AlbumScopeId,
   scope: AlbumScope,
 ): void => {
+  if (typeof scope === 'function') {
+    if (
+      state.identitaLocale.stato !== 'pronta' ||
+      state.identitaLocale.identita.tacitusId !== scopeId
+    )
+      throw new Error('Identità non pronta.');
+    return;
+  }
   if (scope === 'gruppo') {
     const gruppo = state.gruppi.perGruppo[scopeId as GroupId];
     if (!gruppo || gruppo.stato !== 'attivo') {
       throw new Error('Il gruppo non è attivo.');
     }
-    if (state.connessioneRelay !== 'online') {
-      throw new Error('Connessione non disponibile.');
-    }
-    if (state.gruppi.prontiPerGruppo[scopeId as GroupId] !== true) {
+    if (
+      state.connessioneRelay === 'online'
+        ? state.gruppi.prontiPerGruppo[scopeId as GroupId] !== true
+        : Object.keys(gruppo.membri).length < 2
+    ) {
       throw new Error('Nessun altro membro pronto a ricevere nel gruppo.');
     }
     return;
@@ -130,13 +145,19 @@ const requireScopeReady = (
   if (!state.relazioni.contatti[scopeId as TacitusId]) {
     throw new Error('Contatto non disponibile.');
   }
-  if (state.sessioniSicure[scopeId as TacitusId] !== 'pronta') {
+  const offlineCapable =
+    state.relazioni.relazioni[scopeId as TacitusId]?.offlineCapable;
+  if (
+    !offlineCapable &&
+    state.sessioniSicure[scopeId as TacitusId] !== 'pronta'
+  ) {
     throw new Error('Connessione protetta non pronta.');
   }
-  if (state.presenzeContatti[scopeId as TacitusId] !== 'online') {
-    throw new Error(
-      'Le foto possono essere inviate solo quando il contatto è online.',
-    );
+  if (
+    state.presenzeContatti[scopeId as TacitusId] !== 'online' &&
+    !offlineCapable
+  ) {
+    throw new Error('Questo contatto deve essere online per ricevere le foto.');
   }
 };
 
@@ -207,6 +228,20 @@ export const aggiungiFoto = async (
   scope: AlbumScope = 'contatto',
 ): Promise<void> => {
   if (!files.length) return;
+  const active = currentRecord(scopeId);
+  if (active?.preparazione) {
+    const queued = active.pending ?? [];
+    if (
+      active.foto.length +
+        (active.batchSize ?? 0) +
+        queued.length +
+        files.length >
+      MAX_IMAGES
+    ) {
+      report(new Error('L’album può contenere al massimo 10 foto.'));
+    } else active.pending = [...queued, ...files];
+    return;
+  }
   let record: RecordAnteprima;
   try {
     const store = requireStore();
@@ -221,23 +256,30 @@ export const aggiungiFoto = async (
   anteprime.set(scopeId, nextRecord);
   publish(scopeId, nextRecord);
   try {
-    const prepared = await prepareImages(files);
-    if (
-      anteprime.get(scopeId) !== nextRecord ||
-      nextRecord.preparazione !== token
-    ) {
-      return;
-    }
-    setRecordPhotos(nextRecord, [
-      ...nextRecord.foto,
-      ...prepared.map(addPhotoRecord),
-    ]);
-  } catch (reason) {
-    if (
-      anteprime.get(scopeId) === nextRecord &&
-      nextRecord.preparazione === token
-    ) {
-      report(reason);
+    let batch: File[] | undefined = files;
+    while (batch?.length) {
+      nextRecord.batchSize = batch.length;
+      try {
+        const prepared = await prepareImages(batch);
+        if (
+          anteprime.get(scopeId) !== nextRecord ||
+          nextRecord.preparazione !== token
+        )
+          return;
+        setRecordPhotos(nextRecord, [
+          ...nextRecord.foto,
+          ...prepared.map(addPhotoRecord),
+        ]);
+      } catch (reason) {
+        if (
+          anteprime.get(scopeId) !== nextRecord ||
+          nextRecord.preparazione !== token
+        )
+          return;
+        report(reason);
+      }
+      batch = nextRecord.pending;
+      delete nextRecord.pending;
     }
   } finally {
     if (
@@ -245,9 +287,28 @@ export const aggiungiFoto = async (
       nextRecord.preparazione === token
     ) {
       delete nextRecord.preparazione;
+      delete nextRecord.batchSize;
       publish(scopeId, nextRecord);
     }
   }
+};
+
+export const sostituisciFoto = (
+  scopeId: AlbumScopeId,
+  id: string,
+  bytes: Uint8Array,
+): void => {
+  const record = currentRecord(scopeId);
+  if (!record || record.preparazione || record.invio) return;
+  const previous = record.foto.find(item => item.id === id);
+  if (!previous) return;
+  const replacement = addPhotoRecord(bytes);
+  setRecordPhotos(
+    record,
+    record.foto.map(item => (item === previous ? replacement : item)),
+  );
+  revokePhoto(previous);
+  publish(scopeId, record);
 };
 
 export const rimuoviFoto = (scopeId: AlbumScopeId, fotoId: string): void => {
@@ -274,6 +335,7 @@ export const annullaAnteprima = (scopeId: AlbumScopeId): void => {
 export const inviaAnteprima = async (
   scopeId: AlbumScopeId,
   scope: AlbumScope = 'contatto',
+  caption?: string,
 ): Promise<void> => {
   const store = requireStore();
   const record = currentRecord(scopeId);
@@ -296,10 +358,13 @@ export const inviaAnteprima = async (
     record.invio = token;
     publish(scopeId, record);
     const bytes = record.foto.map(foto => foto.bytes);
+    const options: [string] | [] = caption ? [caption] : [];
     const completed =
-      scope === 'gruppo'
-        ? await inviaAlbumGruppo(scopeId as GroupId, bytes)
-        : await inviaAlbum(scopeId as TacitusId, bytes);
+      typeof scope === 'function'
+        ? await scope(bytes, caption)
+        : scope === 'gruppo'
+          ? await inviaAlbumGruppo(scopeId as GroupId, bytes, ...options)
+          : await inviaAlbum(scopeId as TacitusId, bytes, ...options);
     if (
       anteprime.get(scopeId) === record &&
       record.invio === token &&

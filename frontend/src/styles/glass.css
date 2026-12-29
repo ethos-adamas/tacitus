@@ -41,6 +41,7 @@
   z-index: 3;
 }
 
+:root[data-surface='glass'] .selection-bar,
 :root[data-surface='glass'] .pinned-message-banner,
 :root[data-surface='glass'] .chat-search-bar {
   margin-top: 64px;
@@ -62,9 +63,15 @@
   :is(
     .call-stage:not(.expanded),
     .group-call-active-bar,
-    .pinned-message-banner
+    .pinned-message-banner,
+    .selection-bar
   )
-  + :is(.group-call-active-bar, .pinned-message-banner, .chat-search-bar) {
+  + :is(
+    .group-call-active-bar,
+    .pinned-message-banner,
+    .selection-bar,
+    .chat-search-bar
+  ) {
   margin-top: 0;
 }
 
@@ -73,6 +80,7 @@
     .call-stage:not(.expanded),
     .group-call-active-bar,
     .pinned-message-banner,
+    .selection-bar,
     .chat-search-bar
   )
   > .messages {
@@ -371,6 +379,7 @@
     margin-top: calc(env(safe-area-inset-top, 0px) + 60px);
   }
 
+  :root[data-surface='glass'] .selection-bar,
   :root[data-surface='glass'] .pinned-message-banner,
   :root[data-surface='glass'] .chat-search-bar {
     margin-top: calc(env(safe-area-inset-top, 0px) + 60px);
@@ -384,9 +393,15 @@
     :is(
       .call-stage:not(.expanded),
       .group-call-active-bar,
-      .pinned-message-banner
+      .pinned-message-banner,
+      .selection-bar
     )
-    + :is(.group-call-active-bar, .pinned-message-banner, .chat-search-bar) {
+    + :is(
+      .group-call-active-bar,
+      .pinned-message-banner,
+      .selection-bar,
+      .chat-search-bar
+    ) {
     margin-top: 0;
   }
 
@@ -395,6 +410,7 @@
       .call-stage:not(.expanded),
       .group-call-active-bar,
       .pinned-message-banner,
+      .selection-bar,
       .chat-search-bar
     )
     > .messages {
@@ -459,6 +475,7 @@
   :root[data-surface='glass'] .app-header,
   :root[data-surface='glass'] .local-identity,
   :root[data-surface='glass'] .app-shell:not(.sidebar-collapsed) .panel-title,
+  :root[data-surface='glass'] .selection-bar,
   :root[data-surface='glass'] .pinned-message-banner,
   :root[data-surface='glass'] .chat-search-bar,
   :root[data-surface='glass'] .settings-panel,
@@ -514,6 +531,7 @@
   :root[data-surface='glass'] .app-header,
   :root[data-surface='glass'] .local-identity,
   :root[data-surface='glass'] .app-shell:not(.sidebar-collapsed) .panel-title,
+  :root[data-surface='glass'] .selection-bar,
   :root[data-surface='glass'] .pinned-message-banner,
   :root[data-surface='glass'] .chat-search-bar,
   :root[data-surface='glass'] .reply-banner,
@@ -589,6 +607,7 @@
   :root[data-surface='glass'] .app-header,
   :root[data-surface='glass'] .local-identity,
   :root[data-surface='glass'] .app-shell:not(.sidebar-collapsed) .panel-title,
+  :root[data-surface='glass'] .selection-bar,
   :root[data-surface='glass'] .pinned-message-banner,
   :root[data-surface='glass'] .chat-search-bar,
   :root[data-surface='glass'] .settings-panel,
@@ -625,6 +644,7 @@
   :root[data-surface='glass']
     [role='dialog']:not(.photo-viewer):not(.message-context-sheet),
   :root[data-surface='glass'] [role='alertdialog'],
+  :root[data-surface='glass'] .selection-bar,
   :root[data-surface='glass'] .pinned-message-banner,
   :root[data-surface='glass'] .chat-search-bar,
   :root[data-surface='glass'] .chat-context-menu,

@@ -9,7 +9,7 @@ spec:
   storageClassName: local-path
   resources:
     requests:
-      # SQLite, WAL, offline queue and two encrypted blob stores (voice and sync, 256 MiB each).
+      # SQLite, WAL, offline queue and encrypted blobs (voice and sync 256 MiB each, attachments 128 MiB).
       storage: 1Gi
 ---
 apiVersion: apps/v1
@@ -87,7 +87,7 @@ spec:
                   name: tacitus-turn
                   key: TURN_SECRET
                   optional: true
-            # Optional fixed HMAC-SHA256 secret for ephemeral voice media bearer tokens (random per boot if unset).
+            # Optional fixed HMAC-SHA256 secret for ephemeral media bearer tokens (random per boot if unset).
             - name: MEDIA_TOKEN_SECRET
               valueFrom:
                 secretKeyRef:

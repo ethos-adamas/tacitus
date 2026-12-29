@@ -1,4 +1,6 @@
+import { piuRecente, type Organizzazione } from './organizzazione';
 import { parseTacitusId, type TacitusId } from './tacitusId';
+import { unisciVoti, type Sondaggio } from './sondaggi';
 
 export const MAX_MESSAGE_LENGTH = 4_000;
 export const MAX_MESSAGE_ID_LENGTH = 128;
@@ -7,8 +9,8 @@ export const MAX_REPLY_EXCERPT_LENGTH = 160;
 export const MAX_REACTION_EMOJI_LENGTH = 32;
 export const MAX_FILE_NAME_LENGTH = 160;
 export const MAX_FILE_MIME_LENGTH = 128;
-export const MAX_FILE_BYTES = 10 * 1024 * 1024;
-export const MAX_GROUP_FILE_BYTES = 2 * 1024 * 1024;
+export const MAX_FILE_BYTES = 32 * 1024 * 1024;
+export const MAX_GROUP_FILE_BYTES = 10 * 1024 * 1024;
 export const MAX_VOICE_BLOB_BYTES = 2 * 1024 * 1024;
 export const VOICE_BLOB_TTL_SECS = 7 * 24 * 60 * 60;
 export const MAX_VOICE_DURATION_MS = 300_000;
@@ -65,13 +67,43 @@ export type Messaggio = {
   direzione: 'ricevuto' | 'inviato';
   testo: string;
   creatoIl: number;
+  modificatoIl?: number;
+  sondaggio?: Sondaggio;
+  organizzazione?: Organizzazione;
+  origine?: { tipo: 'contatto' | 'gruppo'; scopeId: string; messageId: string };
   album?: { id: string; count: number };
   file?: AllegatoFile;
   contattoCondiviso?: ContattoCondiviso;
   vocale?: MessaggioVocale;
+  vocaleAscoltato?: true;
   rispostaA?: RiferimentoRisposta;
   reazioni?: Record<TacitusId, string>;
 };
+
+export const isTextMessage = (message: Messaggio): boolean =>
+  !message.album &&
+  !message.file &&
+  !message.vocale &&
+  !message.contattoCondiviso &&
+  !message.sondaggio &&
+  Boolean(message.testo.trim());
+
+export const isEditableMessage = (message: Messaggio): boolean =>
+  message.direzione === 'inviato' &&
+  isTextMessage(message) &&
+  isValidPinTargetMessageId(message.id);
+
+// Two devices can edit in the same millisecond. Use code unit order as a
+// deterministic tie breaker independent of the language of either client.
+export const modificaPiuRecente = (
+  message: Messaggio,
+  testo: string,
+  modificatoIl: number,
+): boolean =>
+  isTextMessage(message) &&
+  Number.isSafeInteger(modificatoIl) &&
+  (modificatoIl > (message.modificatoIl ?? 0) ||
+    (modificatoIl === message.modificatoIl && testo > message.testo));
 
 export const isValidFileName = (value: string): boolean =>
   value.length > 0 &&
@@ -301,31 +333,23 @@ const parseOptionalReactions = (
   return { ok: true, value: result };
 };
 
-export const parseMessaggioVocale = (
+export type RegistrazioneVocale = Pick<
+  MessaggioVocale,
+  'mimeType' | 'durationMs' | 'waveform'
+>;
+
+export const parseRegistrazioneVocale = (
   value: unknown,
-): MessaggioVocale | undefined => {
+): RegistrazioneVocale | undefined => {
   if (!isRecord(value)) return undefined;
-  const { blobId, key, iv, sha256, mimeType, durationMs, sizeBytes, waveform } =
-    value;
+  const { mimeType, durationMs, waveform } = value;
   if (
-    typeof blobId !== 'string' ||
-    !VOICE_BLOB_ID_PATTERN.test(blobId) ||
-    typeof key !== 'string' ||
-    !VOICE_KEY_32B_PATTERN.test(key) ||
-    typeof iv !== 'string' ||
-    !VOICE_IV_12B_PATTERN.test(iv) ||
-    typeof sha256 !== 'string' ||
-    !VOICE_SHA256_32B_PATTERN.test(sha256) ||
     typeof mimeType !== 'string' ||
     !isValidVoiceMimeType(mimeType) ||
     typeof durationMs !== 'number' ||
     !Number.isSafeInteger(durationMs) ||
     durationMs < 1 ||
     durationMs > MAX_VOICE_DURATION_MS ||
-    typeof sizeBytes !== 'number' ||
-    !Number.isSafeInteger(sizeBytes) ||
-    sizeBytes < 1 ||
-    sizeBytes > MAX_VOICE_BLOB_BYTES ||
     !Array.isArray(waveform) ||
     waveform.length < 1 ||
     waveform.length > MAX_VOICE_WAVEFORM_BARS
@@ -344,16 +368,33 @@ export const parseMessaggioVocale = (
     }
     normalizedWaveform.push(bar === 0 ? 0 : bar);
   }
-  return {
-    blobId,
-    key,
-    iv,
-    sha256,
-    mimeType,
-    durationMs,
-    sizeBytes,
-    waveform: normalizedWaveform,
-  };
+  return { mimeType, durationMs, waveform: normalizedWaveform };
+};
+
+export const parseMessaggioVocale = (
+  value: unknown,
+): MessaggioVocale | undefined => {
+  if (!isRecord(value)) return undefined;
+  const { blobId, key, iv, sha256, sizeBytes } = value;
+  if (
+    typeof blobId !== 'string' ||
+    !VOICE_BLOB_ID_PATTERN.test(blobId) ||
+    typeof key !== 'string' ||
+    !VOICE_KEY_32B_PATTERN.test(key) ||
+    typeof iv !== 'string' ||
+    !VOICE_IV_12B_PATTERN.test(iv) ||
+    typeof sha256 !== 'string' ||
+    !VOICE_SHA256_32B_PATTERN.test(sha256) ||
+    typeof sizeBytes !== 'number' ||
+    !Number.isSafeInteger(sizeBytes) ||
+    sizeBytes < 1 ||
+    sizeBytes > MAX_VOICE_BLOB_BYTES
+  )
+    return undefined;
+  const recording = parseRegistrazioneVocale(value);
+  return recording
+    ? { blobId, key, iv, sha256, sizeBytes, ...recording }
+    : undefined;
 };
 
 const parseOptionalVoice = (
@@ -390,6 +431,22 @@ export const parseMessaggio = (value: unknown): Messaggio | undefined => {
   const vocale = parseOptionalVoice(value.vocale);
   const rispostaA = parseOptionalReply(value.rispostaA);
   const reazioni = parseOptionalReactions(value.reazioni);
+  const modificatoIl = value.modificatoIl;
+  if (
+    modificatoIl !== undefined &&
+    (typeof modificatoIl !== 'number' ||
+      !Number.isSafeInteger(modificatoIl) ||
+      modificatoIl < 1 ||
+      !testo.trim() ||
+      [...testo].length > MAX_MESSAGE_LENGTH ||
+      value.album ||
+      value.file ||
+      value.contattoCondiviso ||
+      value.vocale ||
+      value.sondaggio)
+  ) {
+    return undefined;
+  }
   if (
     !album.ok ||
     !file.ok ||
@@ -405,6 +462,7 @@ export const parseMessaggio = (value: unknown): Messaggio | undefined => {
     direzione,
     testo,
     creatoIl,
+    ...(modificatoIl !== undefined ? { modificatoIl } : {}),
     ...(album.value ? { album: album.value } : {}),
     ...(file.value ? { file: file.value } : {}),
     ...(contattoCondiviso.value
@@ -486,11 +544,7 @@ const mergeReactions = (
 };
 
 export const unisciMessaggiCronologici = <
-  T extends {
-    id: string;
-    creatoIl: number;
-    reazioni?: Record<TacitusId, string>;
-  },
+  T extends Messaggio & { mittenteId?: TacitusId; menzioni?: TacitusId[] },
 >(
   esistenti: readonly T[],
   inArrivo: readonly T[],
@@ -505,9 +559,12 @@ export const unisciMessaggiCronologici = <
     }
     const last = esistenti[esistenti.length - 1];
     if (
-      incoming.creatoIl > last.creatoIl ||
-      (incoming.creatoIl === last.creatoIl &&
-        incoming.id.localeCompare(last.id) > 0)
+      !incoming.modificatoIl &&
+      !incoming.sondaggio &&
+      !incoming.organizzazione &&
+      (incoming.creatoIl > last.creatoIl ||
+        (incoming.creatoIl === last.creatoIl &&
+          incoming.id.localeCompare(last.id) > 0))
     ) {
       return { uniti: [...esistenti, incoming], aggiunti: 1 };
     }
@@ -523,10 +580,44 @@ export const unisciMessaggiCronologici = <
       byId.set(item.id, item);
       aggiunti += 1;
     } else {
+      if (
+        existing.direzione !== item.direzione ||
+        existing.mittenteId !== item.mittenteId
+      )
+        continue;
       const mergedReactions = mergeReactions(existing.reazioni, item.reazioni);
-      if (mergedReactions) {
-        byId.set(item.id, { ...existing, reazioni: mergedReactions });
+      let updated = mergedReactions
+        ? { ...existing, reazioni: mergedReactions }
+        : existing;
+      if (
+        item.modificatoIl &&
+        modificaPiuRecente(existing, item.testo, item.modificatoIl)
+      ) {
+        updated = {
+          ...updated,
+          testo: item.testo,
+          modificatoIl: item.modificatoIl,
+        };
+        if (item.menzioni) updated.menzioni = item.menzioni;
+        else delete updated.menzioni;
       }
+      if (
+        existing.sondaggio &&
+        item.sondaggio &&
+        existing.testo === item.testo
+      ) {
+        updated = {
+          ...updated,
+          sondaggio: unisciVoti(existing.sondaggio, item.sondaggio),
+        };
+      }
+      if (
+        item.organizzazione &&
+        piuRecente(item.organizzazione, existing.organizzazione)
+      ) {
+        updated = { ...updated, organizzazione: item.organizzazione };
+      }
+      byId.set(item.id, updated);
     }
   }
   const uniti = [...byId.values()].sort((a, b) => {

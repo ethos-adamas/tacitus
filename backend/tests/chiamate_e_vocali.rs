@@ -2449,3 +2449,66 @@ async fn sync_blob_http_upload_download_isolamento_identita_limite_5mib_e_rate_l
     let _ = bob_ws.close(None).await;
     srv.shutdown().await;
 }
+
+#[tokio::test]
+async fn allegati_cifrati_ripetibili_accessibili_al_rientro_e_in_scadenza() {
+    use sha2::{Digest, Sha256};
+
+    // Given: Alice prepara un blocco opaco mentre Bob è offline.
+    let srv = TestServer::start(|_| {}).await;
+    let (mut alice, _, _, _, ready) = connect_auth(srv.address, "alice", 71, None, vec![]).await;
+    let token = ready["media_token"].as_str().unwrap();
+    let http = reqwest::Client::new();
+    let payload = vec![0x41_u8; 1024 * 1024];
+    let id = URL_SAFE_NO_PAD.encode(Sha256::digest(&payload));
+    let url = format!("http://{}/ws/media/attachment/{id}", srv.address);
+    let get_url = format!("http://{}/api/v5/media/attachment/{id}", srv.address);
+    assert_eq!(http.get(&url).send().await.unwrap().status(), 401);
+    assert_eq!(http.put(&url).send().await.unwrap().status(), 401);
+    let put = || http.put(&url).bearer_auth(token);
+    assert_eq!(
+        put()
+            .header("origin", "https://invalid.example")
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        403
+    );
+    assert_eq!(put().body(vec![42; 33]).send().await.unwrap().status(), 400);
+    assert_eq!(
+        put()
+            .body(vec![42; 1024 * 1024 + 1])
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        413
+    );
+
+    // When: la conferma si perde e Alice ripete lo stesso upload prima di uscire.
+    for _ in 0..2 {
+        assert_eq!(
+            put().body(payload.clone()).send().await.unwrap().status(),
+            204
+        );
+    }
+    let _ = alice.close(None).await;
+
+    // Then: Bob recupera il blocco con il suo token e il riferimento cifrato, solo entro il TTL.
+    let (mut bob, _, _, _, ready) = connect_auth(srv.address, "bob", 72, None, vec![]).await;
+    let get = || {
+        http.get(&get_url)
+            .bearer_auth(ready["media_token"].as_str().unwrap())
+    };
+    let res = get().send().await.unwrap();
+    assert_eq!(res.status(), 200);
+    assert_eq!(res.headers()["cache-control"], "no-store");
+    assert_eq!(res.bytes().await.unwrap().as_ref(), payload);
+    srv.store
+        .purge_expired(SqliteStore::now_unix_secs() + 604_801)
+        .unwrap();
+    assert_eq!(get().send().await.unwrap().status(), 404);
+    let _ = bob.close(None).await;
+    srv.shutdown().await;
+}

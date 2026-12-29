@@ -1104,10 +1104,12 @@ test.describe('Tacitus 4.0.0 — E2E Release Verification (Desktop & Mobile)', (
     await expect
       .poll(
         () =>
-          bobPlayer.locator('audio').evaluate((audio: HTMLAudioElement) => ({
-            src: audio.getAttribute('src') ?? '',
-            error: audio.error?.code ?? null,
-          })),
+          bob.page
+            .locator('audio[data-voice-playback]')
+            .evaluate((audio: HTMLAudioElement) => ({
+              src: audio.getAttribute('src') ?? '',
+              error: audio.error?.code ?? null,
+            })),
         { timeout: 10_000 },
       )
       .toMatchObject({

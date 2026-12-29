@@ -331,9 +331,14 @@ it('mette la graffetta allegati a sinistra e le emoji dentro il compositore, esp
 
   // Then: espone Foto, File e Contatto in ordine verticale
   const menuItems = screen.getAllByRole('menuitem');
-  expect(menuItems.map(item => item.getAttribute('aria-label'))).toEqual([
+  expect(
+    menuItems.map(item => item.getAttribute('aria-label') ?? item.textContent),
+  ).toEqual([
     'Aggiungi foto',
     'Allega file',
+    'Video',
+    'Fotocamera',
+    'Adesivi e GIF',
     'Condividi contatto',
   ]);
 });
@@ -896,7 +901,7 @@ it('supporta navigazione e completamento @ menzioni anche con allowPhotos=false 
         mentionCandidates={mentionCandidates}
         onDirectPhotos={vi.fn()}
         onDirectFile={vi.fn()}
-        onDirectAttachmentError={vi.fn()}
+        tacitusId={tacitusId}
         onChange={onChangeDirect}
         onSend={onSendDirect}
       />
@@ -2204,4 +2209,62 @@ it('ripristina la dock espansa all apertura di una nuova sessione di staging dop
   });
   expect(reopenedPreview.getAttribute('data-collapsed')).toBe('false');
   expect(reopenedToggle.getAttribute('aria-expanded')).toBe('true');
+});
+
+it('invia la didascalia con le foto senza spedire la bozza del compositore', () => {
+  // Given
+  const send = vi.fn();
+  render(
+    <Provider store={createTestStore()}>
+      <MessageComposer
+        tacitusId={tacitusId}
+        value="bozza privata"
+        theme="light"
+        disabled={false}
+        placeholder="Scrivi"
+        maxLength={100}
+        onChange={vi.fn()}
+        onSend={send}
+      />
+    </Provider>,
+  );
+  // When
+  fireEvent.change(screen.getByLabelText('Didascalia foto'), {
+    target: { value: 'Gita in montagna' },
+  });
+  fireEvent.click(screen.getByRole('button', { name: 'Invia album' }));
+  // Then
+  expect(album.onSend).toHaveBeenCalledWith('Gita in montagna');
+  expect(send).not.toHaveBeenCalled();
+});
+
+it('permette didascalia e modifica anche per le foto dei Messaggi salvati', () => {
+  // Given
+  const save = vi.fn();
+  render(
+    <Provider store={createTestStore()}>
+      <MessageComposer
+        allowPhotos="direct"
+        tacitusId={tacitusId}
+        onDirectPhotos={save}
+        onDirectFile={vi.fn()}
+        value=""
+        disabled={false}
+        theme="light"
+        placeholder="Scrivi"
+        maxLength={100}
+        onChange={vi.fn()}
+        onSend={vi.fn()}
+      />
+    </Provider>,
+  );
+  // When
+  const caption = screen.getByLabelText('Didascalia foto');
+  fireEvent.change(caption, { target: { value: 'Privato' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Salva album' }));
+  // Then
+  expect(caption.hasAttribute('data-private-edit')).toBe(true);
+  expect(useAnteprimaAlbumSpy).toHaveBeenCalledWith(tacitusId, false, save);
+  expect(album.onSend).toHaveBeenCalledWith('Privato');
+  expect(screen.getByRole('button', { name: 'Modifica foto 1' })).toBeDefined();
 });

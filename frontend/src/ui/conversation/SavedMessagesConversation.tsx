@@ -1,3 +1,6 @@
+import type { SavePersonalAlbum } from '../../application/album/anteprimeAlbum';
+import { SavedOrganizer, SavedNote } from './SavedNote';
+import { disposizioneMessaggio } from '../../domain/cronologia';
 import { memo, useCallback, useMemo } from 'react';
 import { Bookmark, Ellipsis } from 'lucide-react';
 import {
@@ -29,6 +32,7 @@ import { useConversationTimeline } from './useConversationTimeline';
 const EMPTY_PINNED_MESSAGES: readonly MessaggioFissato[] = [];
 
 type SavedConversationComposerProps = {
+  ownId: TacitusId;
   theme: Tema;
   replyTo?: RiferimentoRisposta;
   focusSignal: number;
@@ -36,17 +40,16 @@ type SavedConversationComposerProps = {
   onCancelReply: () => void;
   onFocusInput: () => void;
   onSendText: () => void;
-  onSendPhotos: (files: File[]) => void;
-  onSendFile: (file: File) => void;
+  onSendPhotos: SavePersonalAlbum;
+  onSendFile: (file: File, caption?: string) => void;
   onSendVoice: (clip: RecordedVoiceClip) => Promise<void>;
-  onAttachmentError: (reason: unknown) => void;
 };
 
 // Isolated draft subscriber: typing never re-renders SavedMessagesConversation or its history.
 const SavedConversationComposer = memo(
   ({
     focusSignal,
-    onAttachmentError,
+    ownId,
     onCancelReply,
     onChange,
     onFocusInput,
@@ -61,12 +64,12 @@ const SavedConversationComposer = memo(
     return (
       <MessageComposer
         allowPhotos="direct"
+        tacitusId={ownId}
         value={draft}
         maxLength={MAX_MESSAGE_LENGTH}
         placeholder="Scrivi una nota salvata…"
         disabled={false}
-        photoTitle="Salva foto"
-        fileTitle="Salva file"
+
         theme={theme}
         replyTo={replyTo}
         replyAuthor="te stesso"
@@ -78,7 +81,6 @@ const SavedConversationComposer = memo(
         onSendVoice={onSendVoice}
         onDirectPhotos={onSendPhotos}
         onDirectFile={onSendFile}
-        onDirectAttachmentError={onAttachmentError}
       />
     );
   },
@@ -92,10 +94,10 @@ type SavedMessagesContentProps = {
   onBack: () => void;
   onDraftChange: (bozza: string) => void;
   onSendText: () => void;
-  onSendPhotos: (files: File[]) => void;
-  onSendFile: (file: File) => void;
+  onSendPhotos: SavePersonalAlbum;
+  onSendFile: (file: File, caption?: string) => void;
   onSendVoice: (clip: RecordedVoiceClip) => Promise<void>;
-  onAttachmentError: (reason: unknown) => void;
+
   onSetReply: (rispostaA?: RiferimentoRisposta) => void;
   onReact: (messageId: string, emoji: string | null) => void;
   onTogglePin: (messageId: string, fissato: boolean) => void;
@@ -103,7 +105,7 @@ type SavedMessagesContentProps = {
 
 const SavedMessagesContent = ({
   messages,
-  onAttachmentError,
+
   onBack,
   onDraftChange,
   onReact,
@@ -219,6 +221,10 @@ const SavedMessagesContent = ({
               <p className="contact-settings-description">
                 Spazio personale per appunti, link, foto e file.
               </p>
+              <SavedOrganizer
+                messages={messages}
+                onJump={timeline.handleJumpFromSettings}
+              />
               <ChatMediaSection
                 scopeId={ownId}
                 messages={messages}
@@ -247,17 +253,33 @@ const SavedMessagesContent = ({
       }
       timeline={timeline}
       history={timeline.visibleMessages.map((message, index) => {
+        const prev =
+          timeline.visibleMessages[index - 1] ??
+          timeline.previousBoundaryMessage;
         const next =
           timeline.visibleMessages[index + 1] ?? timeline.nextBoundaryMessage;
+        const layout = disposizioneMessaggio(
+          prev,
+          message,
+          next,
+          timeline.firstUnreadId,
+        );
         return (
           <MessageBubbleRow
             key={message.id}
             message={message}
+            note={<SavedNote message={message} />}
             scopeId={ownId}
             ownId={ownId}
             defaultReplyAuthor="Tu"
             replyAuthor={message.rispostaA ? 'Tu' : undefined}
-            showTimestamp={next?.direzione !== message.direzione}
+            {...layout}
+            selected={timeline.actions.selected.has(message.id)}
+            onSelect={
+              timeline.actions.selected.size
+                ? timeline.actions.toggle
+                : undefined
+            }
             pinned={pinnedMessageIds.has(message.id)}
             highlighted={timeline.highlightedMessageId === message.id}
             highlightRanges={timeline.rangesByMessageId?.get(message.id)}
@@ -282,6 +304,7 @@ const SavedMessagesContent = ({
       }}
       composer={
         <SavedConversationComposer
+          ownId={ownId}
           theme={theme}
           replyTo={replyTo}
           focusSignal={timeline.focusSignal}
@@ -292,7 +315,6 @@ const SavedMessagesContent = ({
           onSendPhotos={onSendPhotos}
           onSendFile={onSendFile}
           onSendVoice={onSendVoice}
-          onAttachmentError={onAttachmentError}
         />
       }
     />
@@ -314,7 +336,6 @@ const SavedMessagesConversation = () => {
     rispostaInCorso,
     salvaFile,
     salvaFoto,
-    segnalaErroreAllegato,
   } = useMessaggiSalvati();
 
   if (!ownId) return null;
@@ -333,7 +354,7 @@ const SavedMessagesConversation = () => {
         onSendPhotos={salvaFoto}
         onSendFile={salvaFile}
         onSendVoice={aggiungiMessaggioVocale}
-        onAttachmentError={segnalaErroreAllegato}
+
         onSetReply={impostaRisposta}
         onReact={reagisci}
         onTogglePin={fissaMessaggio}

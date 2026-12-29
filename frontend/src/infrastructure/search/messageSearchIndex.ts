@@ -70,7 +70,8 @@ type ScopeEntry = {
   sourceRef: readonly SearchableMessage[];
   sourceLength: number;
   senderMetaVersion?: number;
-  docIds: number[];
+  // A text can gain or lose all searchable tokens when it is edited.
+  docIdsByPosition: Map<number, number>;
 };
 
 const BM25_K1 = 1.2;
@@ -448,7 +449,7 @@ export const createMessageSearchIndex = (): MessageSearchIndex => {
   const removeScope = (scopeId: string) => {
     const entry = scopes.get(scopeId);
     if (!entry) return;
-    for (const docId of entry.docIds) {
+    for (const docId of entry.docIdsByPosition.values()) {
       removeDoc(docId);
     }
     scopes.delete(scopeId);
@@ -462,7 +463,7 @@ export const createMessageSearchIndex = (): MessageSearchIndex => {
       if (existing) {
         if (existing.title !== chat.title) {
           existing.title = chat.title;
-          for (const docId of existing.docIds) {
+          for (const docId of existing.docIdsByPosition.values()) {
             const doc = docs.get(docId);
             if (doc) doc.chatTitle = chat.title;
           }
@@ -484,29 +485,30 @@ export const createMessageSearchIndex = (): MessageSearchIndex => {
           const skipSenderScan =
             chat.senderMetaVersion !== undefined &&
             existing.senderMetaVersion === chat.senderMetaVersion;
-          if (!skipSenderScan) {
-            const senderById = new Map<string, string | undefined>();
+          if (
+            !skipSenderScan ||
+            chat.messages.length === existing.sourceLength
+          ) {
             for (let i = 0; i < existing.sourceLength; i += 1) {
               const prevMsg = existing.sourceRef[i];
               const nextMsg = chat.messages[i];
-              if (
-                prevMsg !== nextMsg &&
+              if (prevMsg === nextMsg) continue;
+              const docId = existing.docIdsByPosition.get(i);
+              if (prevMsg.id !== nextMsg.id || prevMsg.text !== nextMsg.text) {
+                if (docId !== undefined) removeDoc(docId);
+                const replacement = indexMessage(chat, nextMsg);
+                if (replacement !== undefined)
+                  existing.docIdsByPosition.set(i, replacement);
+                else existing.docIdsByPosition.delete(i);
+              } else if (
+                docId !== undefined &&
                 prevMsg.senderName !== nextMsg.senderName
               ) {
-                senderById.set(nextMsg.id, nextMsg.senderName);
-              }
-            }
-            if (senderById.size > 0) {
-              for (const docId of existing.docIds) {
                 const doc = docs.get(docId);
-                if (doc && senderById.has(doc.messageId)) {
-                  const nextSender = senderById.get(doc.messageId);
-                  if (nextSender !== undefined) {
-                    doc.senderName = nextSender;
-                  } else {
-                    delete doc.senderName;
-                  }
-                }
+                if (!doc) continue;
+                if (nextMsg.senderName !== undefined)
+                  doc.senderName = nextMsg.senderName;
+                else delete doc.senderName;
               }
             }
           }
@@ -516,7 +518,7 @@ export const createMessageSearchIndex = (): MessageSearchIndex => {
             i += 1
           ) {
             const docId = indexMessage(chat, chat.messages[i]);
-            if (docId !== undefined) existing.docIds.push(docId);
+            if (docId !== undefined) existing.docIdsByPosition.set(i, docId);
           }
           existing.sourceRef = chat.messages;
           existing.sourceLength = chat.messages.length;
@@ -526,10 +528,10 @@ export const createMessageSearchIndex = (): MessageSearchIndex => {
         removeScope(chat.scopeId);
       }
 
-      const docIds: number[] = [];
-      for (const message of chat.messages) {
+      const docIdsByPosition = new Map<number, number>();
+      for (const [position, message] of chat.messages.entries()) {
         const docId = indexMessage(chat, message);
-        if (docId !== undefined) docIds.push(docId);
+        if (docId !== undefined) docIdsByPosition.set(position, docId);
       }
       scopes.set(chat.scopeId, {
         kind: chat.kind,
@@ -537,7 +539,7 @@ export const createMessageSearchIndex = (): MessageSearchIndex => {
         sourceRef: chat.messages,
         sourceLength: chat.messages.length,
         senderMetaVersion: chat.senderMetaVersion,
-        docIds,
+        docIdsByPosition,
       });
     }
 
@@ -640,15 +642,21 @@ export const createMessageSearchIndex = (): MessageSearchIndex => {
   ): SearchHit[] => {
     const trimmed = query.trim();
     if (!trimmed || docs.size === 0) return [];
-    const normQuery = normalizeSearchString(trimmed);
+    const filter = /^da:(?:"([^"]+)"|([^"\s]+))(?:\s+|$)/i.exec(trimmed);
+    const sender = filter
+      ? normalizeSearchString((filter[1] ?? filter[2]).trim())
+      : '';
+    const normQuery = normalizeSearchString(
+      trimmed.slice(filter?.[0].length ?? 0),
+    );
     const queryTokens = Array.from(new Set(tokenizeNormalized(normQuery)));
-    if (queryTokens.length === 0) return [];
+    if (!queryTokens.length && (!sender || normQuery)) return [];
 
     let scopeDocSet: Set<number> | undefined;
     if (options?.scopeId !== undefined) {
       const scope = scopes.get(options.scopeId);
-      if (!scope || scope.docIds.length === 0) return [];
-      scopeDocSet = new Set(scope.docIds);
+      if (!scope || scope.docIdsByPosition.size === 0) return [];
+      scopeDocSet = new Set(scope.docIdsByPosition.values());
     }
 
     const tokenResults = queryTokens.map(token => ({
@@ -658,15 +666,27 @@ export const createMessageSearchIndex = (): MessageSearchIndex => {
 
     // Multi-token AND intersection starting from the rarest token posting list.
     tokenResults.sort((a, b) => a.docIds.size - b.docIds.size);
-    if (tokenResults[0].docIds.size === 0) return [];
+    if (tokenResults[0]?.docIds.size === 0) return [];
 
     const matchedDocIds: number[] = [];
-    tokenResults[0].docIds.forEach(docId => {
+    const candidates = tokenResults[0]?.docIds ?? scopeDocSet ?? docs.keys();
+    for (const docId of candidates) {
+      if (
+        sender &&
+        !normalizeSearchString(docs.get(docId)?.senderName ?? '').includes(
+          sender,
+        )
+      )
+        continue;
+      let matches = true;
       for (let i = 1; i < tokenResults.length; i += 1) {
-        if (!tokenResults[i].docIds.has(docId)) return;
+        if (!tokenResults[i].docIds.has(docId)) {
+          matches = false;
+          break;
+        }
       }
-      matchedDocIds.push(docId);
-    });
+      if (matches) matchedDocIds.push(docId);
+    }
     if (matchedDocIds.length === 0) return [];
 
     const totalDocs = docs.size;

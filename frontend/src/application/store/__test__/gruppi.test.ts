@@ -637,6 +637,9 @@ describe('Store Gruppi', () => {
       store.getState().gruppi.perGruppo[GROUP_ID].reazioniNonLette,
     ).toEqual(['gm-1']);
 
+    expect(
+      store.getState().gruppi.perGruppo[GROUP_ID].reazioniNelContatore,
+    ).toBe(2);
     // When: statoGruppoApplicato aggiorna il gruppo e poi si visita la reazione
     store.dispatch(
       statoGruppoApplicato({
@@ -828,5 +831,36 @@ describe('Store Gruppi', () => {
 
     // Then: converge al minimo tramite Math.min
     expect(store.getState().gruppi.perGruppo[GROUP_ID].creatoIl).toBe(3_500);
+  });
+});
+
+it('conserva bozza e risposta del gruppo mentre inoltra un contatto', () => {
+  // Given
+  const store = createTestStore();
+  store.dispatch(gruppoCreato(createCreatorGroup()));
+  const rispostaA = { messageId: 'old', excerpt: 'ciao' };
+  store.dispatch(
+    bozzaGruppoAggiornata({ groupId: GROUP_ID, bozza: 'privata' }),
+  );
+  store.dispatch(rispostaGruppoImpostata({ groupId: GROUP_ID, rispostaA }));
+  // When
+  store.dispatch(
+    messaggioGruppoInviato({
+      groupId: GROUP_ID,
+      messaggio: {
+        id: 'shared',
+        direzione: 'inviato',
+        testo: '',
+        creatoIl: 1000,
+        mittenteId: ALICE_ID,
+        mittenteNickname: 'alice',
+        contattoCondiviso: { tacitusId: CAROL_ID, nickname: 'carol' },
+      },
+    }),
+  );
+  // Then
+  expect(store.getState().gruppi.perGruppo[GROUP_ID]).toMatchObject({
+    bozza: 'privata',
+    rispostaInCorso: rispostaA,
   });
 });

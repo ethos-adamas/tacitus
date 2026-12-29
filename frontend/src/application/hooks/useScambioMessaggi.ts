@@ -3,7 +3,7 @@ import type { RiferimentoRisposta } from '../../domain/messaggi';
 import type { TacitusId } from '../../domain/tacitusId';
 import { leggiIdentitaLocale } from '../../infrastructure/identity/identitaLocaleCorrente';
 import type { RecordedVoiceClip } from '../../infrastructure/media/voiceRecorder';
-import { prepareAndUploadVoiceMessage } from '../media/voiceMessaging';
+import { sendVoiceMessage } from '../media/voiceOutbox';
 import {
   bozzaAggiornata,
   reazioneNonLettaVisitata,
@@ -12,7 +12,6 @@ import {
 import {
   invioMessaggioRichiesto,
   messaggioFissatoRichiesto,
-  messaggioVocaleRichiesto,
   reazioneRichiesta,
 } from '../store/eventi';
 import { useDispatch } from '../store/hooks';
@@ -65,8 +64,12 @@ export const useScambioMessaggi = (tacitusId: TacitusId) => {
   const inviaMessaggioVocale = useCallback(
     async (clip: RecordedVoiceClip): Promise<void> => {
       const identita = leggiIdentitaLocale();
-      const vocale = await prepareAndUploadVoiceMessage(identita, clip);
-      dispatch(messaggioVocaleRichiesto({ tacitusId, vocale }));
+      await sendVoiceMessage(
+        identita,
+        { contattoId: tacitusId },
+        clip,
+        dispatch,
+      );
     },
     [dispatch, tacitusId],
   );

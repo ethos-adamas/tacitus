@@ -1,12 +1,12 @@
+import { useId, useMemo, useRef, useState, type ReactElement } from 'react';
 import {
-  useId,
-  useMemo,
-  useRef,
-  useState,
-  type ChangeEvent,
-  type ReactElement,
-} from 'react';
-import { Check, PenLine, UserPlus } from 'lucide-react';
+  Crown,
+  ShieldPlus,
+  ShieldMinus,
+  Check,
+  PenLine,
+  UserPlus,
+} from 'lucide-react';
 import { useStatoChatArchiviata } from '../../application/hooks/useChatArchiviate';
 import { useStatoChatFissata } from '../../application/hooks/useChatFissate';
 import { useAzioniGruppi } from '../../application/hooks/useGruppi';
@@ -19,7 +19,6 @@ import { useDispatch, useSelector } from '../../application/store/hooks';
 import { selectContatti } from '../../application/store/selectors';
 import { chiaveChatGruppo } from '../../domain/elencoChat';
 import {
-  isGruppoSilenziato,
   MAX_GROUP_PENDING_INVITES,
   type Gruppo,
   type InvitoGruppoInviato,
@@ -31,14 +30,21 @@ import {
   nomeVisualizzatoContatto,
   type Contatto,
 } from '../../domain/relazioni';
+import {
+  amministratoreGruppo,
+  proprietarioGruppo,
+  puoRimuovereMembro,
+  type AzioneRuolo,
+} from '../../domain/ruoliGruppo';
 import type { TacitusId } from '../../domain/tacitusId';
 import { Button } from '../kit/Button';
 import { ConfirmDialog } from '../kit/ConfirmDialog';
-import { CheckboxField, SelectField } from '../kit/Fields';
+import { CheckboxField } from '../kit/Fields';
 import { Modal } from '../kit/Modal';
 import { SegmentedTabs, type SegmentedTabOption } from '../kit/SegmentedTabs';
 import ChatMediaSection from '../conversation/ChatMediaSection';
-import { formatMessageTime } from '../conversation/formatMessageTime';
+import { useMuteStatus } from '../contacts/useMuteStatus';
+import { ChatMute } from '../contacts/ChatMute';
 import AddGroupMembersDialog from './AddGroupMembersDialog';
 
 type GroupSettingsTab = 'members' | 'media' | 'settings';
@@ -91,6 +97,11 @@ type ParticipantRowProps = {
   tacitusId: TacitusId;
   fallbackNickname: string;
   contatto?: Contatto;
+  roleActions?: {
+    admin: boolean;
+    online: boolean;
+    change: (id: TacitusId, action: AzioneRuolo) => Promise<void>;
+  };
   roleBadge?: string;
   status?: ParticipantStatus;
   contactAction?: MemberContactAction;
@@ -102,6 +113,7 @@ const ParticipantRow = ({
   contactAction,
   contatto,
   fallbackNickname,
+  roleActions,
   roleBadge,
   status,
   tacitusId,
@@ -130,10 +142,17 @@ const ParticipantRow = ({
     }
   };
 
-  const hasActions = contactAction !== undefined || action !== undefined;
+  const handleChangeAdmin = () =>
+    roleActions?.change(tacitusId, roleActions.admin ? 'demote' : 'promote');
+  const handleTransfer = () => roleActions?.change(tacitusId, 'transfer');
+  const adminAction = roleActions?.admin
+    ? 'Revoca amministratore'
+    : 'Nomina amministratore';
+  const hasActions =
+    !!roleActions || contactAction !== undefined || action !== undefined;
 
   return (
-    <div className="group-member-row">
+    <div data-private className="group-member-row">
       <div className="group-member-meta">
         <div className="group-member-name">
           <strong>{displayName}</strong>
@@ -184,6 +203,56 @@ const ParticipantRow = ({
               <UserPlus size={15} aria-hidden="true" /> Aggiungi
             </Button>
           )}
+          {roleActions && (
+            <>
+              <ConfirmDialog
+                trigger={
+                  <Button
+                    type="button"
+                    disabled={!roleActions.online}
+                    title={adminAction}
+                    aria-label={`${adminAction} ${displayName}`}>
+                    {roleActions.admin ? (
+                      <ShieldMinus size={16} aria-hidden="true" />
+                    ) : (
+                      <ShieldPlus size={16} aria-hidden="true" />
+                    )}
+                  </Button>
+                }
+                sensitive="title"
+                title={
+                  roleActions.admin
+                    ? `Revocare il ruolo di amministratore a ${displayName}?`
+                    : `Nominare ${displayName} amministratore?`
+                }
+                description={
+                  roleActions.admin
+                    ? 'Resterà nel gruppo senza poter invitare o rimuovere membri.'
+                    : 'Potrà invitare e rimuovere membri. Solo tu potrai assegnare i ruoli, trasferire la proprietà ed eliminare il gruppo.'
+                }
+                confirmLabel={
+                  roleActions.admin ? 'Revoca ruolo' : 'Nomina amministratore'
+                }
+                onConfirm={handleChangeAdmin}
+              />
+              <ConfirmDialog
+                trigger={
+                  <Button
+                    type="button"
+                    disabled={!roleActions.online}
+                    title="Trasferisci proprietà"
+                    aria-label={`Trasferisci proprietà a ${displayName}`}>
+                    <Crown size={16} aria-hidden="true" />
+                  </Button>
+                }
+                sensitive="title"
+                title={`Trasferire la proprietà a ${displayName}?`}
+                description="Resterai nel gruppo come membro. Solo il nuovo proprietario potrà assegnare ruoli, eliminare il gruppo o restituirti la proprietà."
+                confirmLabel="Trasferisci proprietà"
+                onConfirm={handleTransfer}
+              />
+            </>
+          )}
           {action?.kind === 'remove' && (
             <ConfirmDialog
               trigger={
@@ -191,6 +260,7 @@ const ParticipantRow = ({
                   Rimuovi
                 </Button>
               }
+              sensitive="title"
               title={`Rimuovere ${displayName} dal gruppo?`}
               description="Il contatto verrà rimosso subito dal gruppo e potrà rientrare solo se lo inviterai di nuovo."
               confirmLabel="Rimuovi dal gruppo"
@@ -290,6 +360,7 @@ const GroupSettingsDialogBody = ({
   const dispatch = useDispatch();
   const { accettaRichiesta, creaIntento } = useRelazioni();
   const {
+    aggiornaRuolo,
     aggiornaMuteGruppo,
     annullaInvito,
     eliminaCronologiaLocale,
@@ -316,26 +387,39 @@ const GroupSettingsDialogBody = ({
   const isOnline = useSelector(state => state.connessioneRelay === 'online');
   const error = useSelector(state => state.feedback.errore);
 
+  const ownerId = proprietarioGruppo(group);
+  const canManage =
+    isCreator || (ownId !== undefined && amministratoreGruppo(group, ownId));
+  const roleBadge = (id: TacitusId) =>
+    id === ownerId
+      ? group.ruoli
+        ? 'Proprietario'
+        : 'Creatore'
+      : amministratoreGruppo(group, id)
+        ? 'Amministratore'
+        : undefined;
   const otherMembers = Object.values(group.membri).filter(
-    member => member.tacitusId !== group.creatoreId,
+    member => member.tacitusId !== ownId,
   );
   const pendingInvites = Object.values(group.invitatiInAttesa);
   const eligibleContacts = contatti.filter(
     contatto =>
-      contatto.tacitusId !== group.creatoreId &&
+      contatto.tacitusId !== ownerId &&
       !blocchi[contatto.tacitusId] &&
       !group.membri[contatto.tacitusId] &&
       !group.invitatiInAttesa[contatto.tacitusId],
   );
 
   const observedMembers: MembroGruppo[] = (() => {
-    const creatorMember = group.membri[group.creatoreId] ?? {
-      tacitusId: group.creatoreId,
-      nickname: group.certificatoMembro.creatoreNickname,
+    const creatorMember = group.membri[ownerId] ?? {
+      tacitusId: ownerId,
+      nickname:
+        group.ruoli?.documenti[ownerId]?.nickname ??
+        group.certificatoMembro.creatoreNickname,
       epoca: group.certificatoMembro.epoca,
     };
     const rest = Object.values(group.membri).filter(
-      member => member.tacitusId !== group.creatoreId,
+      member => member.tacitusId !== ownerId,
     );
     return [creatorMember, ...rest];
   })();
@@ -482,6 +566,8 @@ const GroupSettingsDialogBody = ({
     annullaInvito(group.groupId, targetId);
   };
 
+  const handleChangeRole = (id: TacitusId, action: AzioneRuolo) =>
+    aggiornaRuolo(group.groupId, id, action);
   const handleRemoveMember = (targetId: TacitusId) =>
     rimuoviMembro(group.groupId, targetId);
 
@@ -489,23 +575,10 @@ const GroupSettingsDialogBody = ({
   const handleLeaveGroup = () => esciDalGruppo(group.groupId);
   const handleDeleteLocalHistory = () => eliminaCronologiaLocale(group.groupId);
 
-  const isMuted = isGruppoSilenziato(group);
+  const isMuted = useMuteStatus(group.silenziatoFinoA);
   const allowMentionsWhenMuted =
     group.notificaMenzioniQuandoSilenziato !== false;
-  const currentMuteSelectValue = !isMuted
-    ? 'attive'
-    : group.silenziatoFinoA === 'sempre'
-      ? 'sempre'
-      : 'temporaneo';
-
-  const handleMuteChange = (event: ChangeEvent<HTMLSelectElement>) => {
-    const choice = event.target.value;
-    let nextMute: MuteGruppo | undefined;
-    if (choice === '1h') nextMute = Date.now() + 60 * 60_000;
-    else if (choice === '8h') nextMute = Date.now() + 8 * 60 * 60_000;
-    else if (choice === '24h') nextMute = Date.now() + 24 * 60 * 60_000;
-    else if (choice === 'sempre') nextMute = 'sempre';
-    else nextMute = undefined;
+  const handleMuteChange = (nextMute?: MuteGruppo) => {
     aggiornaMuteGruppo(group.groupId, nextMute, allowMentionsWhenMuted);
   };
 
@@ -529,7 +602,7 @@ const GroupSettingsDialogBody = ({
 
   return (
     <>
-      <div className="contact-identity">
+      <div data-private className="contact-identity">
         <strong>{group.nome}</strong>
         <code>{group.groupId}</code>
       </div>
@@ -549,7 +622,7 @@ const GroupSettingsDialogBody = ({
           aria-labelledby={membersTabId}
           tabIndex={0}
           className="settings-tab-panel">
-          {isCreator && group.stato === 'attivo' ? (
+          {canManage && group.stato === 'attivo' ? (
             <>
               {otherMembers.length === 0 ? (
                 <section className="group-section-first">
@@ -618,10 +691,28 @@ const GroupSettingsDialogBody = ({
                           contactAction={getMemberContactAction(
                             member.tacitusId,
                           )}
-                          action={{
-                            kind: 'remove',
-                            onRemove: handleRemoveMember,
-                          }}
+                          roleBadge={roleBadge(member.tacitusId)}
+                          roleActions={
+                            isCreator
+                              ? {
+                                  admin: amministratoreGruppo(
+                                    group,
+                                    member.tacitusId,
+                                  ),
+                                  online: isOnline,
+                                  change: handleChangeRole,
+                                }
+                              : undefined
+                          }
+                          action={
+                            ownId &&
+                            puoRimuovereMembro(group, ownId, member.tacitusId)
+                              ? {
+                                  kind: 'remove',
+                                  onRemove: handleRemoveMember,
+                                }
+                              : undefined
+                          }
                         />
                       ))}
                     </div>
@@ -659,11 +750,7 @@ const GroupSettingsDialogBody = ({
                     tacitusId={member.tacitusId}
                     fallbackNickname={member.nickname}
                     contatto={contattiById[member.tacitusId]}
-                    roleBadge={
-                      member.tacitusId === group.creatoreId
-                        ? 'Creatore'
-                        : undefined
-                    }
+                    roleBadge={roleBadge(member.tacitusId)}
                     status={
                       presences[member.tacitusId] === true
                         ? ONLINE_STATUS
@@ -715,24 +802,11 @@ const GroupSettingsDialogBody = ({
           {group.stato === 'attivo' && (
             <section className="group-section">
               <h3>Notifiche del gruppo</h3>
-              <SelectField
+              <ChatMute
                 label="Stato notifiche"
-                value={currentMuteSelectValue}
-                onChange={handleMuteChange}>
-                <option value="attive">Notifiche attive</option>
-                {currentMuteSelectValue === 'temporaneo' && (
-                  <option value="temporaneo">
-                    Silenziato fino alle{' '}
-                    {typeof group.silenziatoFinoA === 'number'
-                      ? formatMessageTime(group.silenziatoFinoA)
-                      : ''}
-                  </option>
-                )}
-                <option value="1h">Silenzia per 1 ora</option>
-                <option value="8h">Silenzia per 8 ore</option>
-                <option value="24h">Silenzia per 24 ore</option>
-                <option value="sempre">Silenzia sempre</option>
-              </SelectField>
+                until={group.silenziatoFinoA}
+                onChange={handleMuteChange}
+              />
               {isMuted && (
                 <CheckboxField
                   label="Notifica comunque se vengo menzionato (@)"
@@ -757,6 +831,7 @@ const GroupSettingsDialogBody = ({
               <ConfirmDialog
                 trigger={<Button variant="danger">Esci dal gruppo</Button>}
                 title="Uscire dal gruppo?"
+                sensitive="description"
                 description={`Abbandonerai ${group.nome} e la cronologia sarà cancellata da questo dispositivo.`}
                 confirmLabel="Esci dal gruppo"
                 onConfirm={handleLeaveGroup}
@@ -765,6 +840,7 @@ const GroupSettingsDialogBody = ({
               <ConfirmDialog
                 trigger={<Button variant="danger">Elimina cronologia</Button>}
                 title="Eliminare la cronologia?"
+                sensitive="description"
                 description={`Rimuovere definitivamente ${group.nome} e la cronologia da questo dispositivo?`}
                 confirmLabel="Elimina definitivamente"
                 onConfirm={handleDeleteLocalHistory}

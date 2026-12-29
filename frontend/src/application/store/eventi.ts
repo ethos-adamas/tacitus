@@ -97,6 +97,7 @@ export const messaggioRicevuto = createAction<{
 export const messaggioInviato = createAction<{
   tacitusId: TacitusId;
   messaggio: Messaggio;
+  conservaBozza?: boolean;
 }>('conversazioni/messaggioInviato');
 
 export const messaggioConfermatoRelay = createAction<string>(
@@ -148,8 +149,22 @@ export const invioMessaggioRichiesto = createAction<TacitusId>(
   'conversazioni/invioMessaggioRichiesto',
 );
 
+export const inoltroTestoRichiesto = createAction<{
+  tacitusId: TacitusId;
+  testo: string;
+}>('conversazioni/inoltroTestoRichiesto');
+
+export const vocaleAscoltato = createAction<{
+  scopeId: string;
+  group: boolean;
+  messageId: string;
+  blobId: string;
+}>('conversazioni/vocaleAscoltato');
+
 export const messaggioVocaleRichiesto = createAction<{
   tacitusId: TacitusId;
+  messageId?: string;
+  creatoIl?: number;
   vocale: MessaggioVocale;
 }>('conversazioni/messaggioVocaleRichiesto');
 
@@ -215,7 +230,18 @@ export const invitoGruppoRifiutatoRicevuto = createAction<{
   richiesta?: string;
 }>('gruppi/invitoGruppoRifiutatoRicevuto');
 
+export const ruoliGruppoRicevuti = createAction<{
+  groupId: GroupId;
+  cambi: import('../../domain/ruoliGruppo').CambioRuolo[];
+}>('gruppi/ruoliGruppoRicevuti');
+export const ruoliGruppoApplicati = createAction<{
+  groupId: GroupId;
+  annullaInviti: boolean;
+  ruoli: import('../../domain/ruoliGruppo').RuoliGruppo;
+}>('gruppi/ruoliGruppoApplicati');
+
 export const statoGruppoRicevuto = createAction<{
+  revisioneRuoli?: number;
   groupId: GroupId;
   nome: string;
   creatoreId: TacitusId;
@@ -270,6 +296,7 @@ export const membroGruppoUscitoRicevuto = createAction<{
 }>('gruppi/membroGruppoUscitoRicevuto');
 
 export const membroGruppoRimossoDaVerificare = createAction<{
+  firmatarioId?: TacitusId;
   groupId: GroupId;
   targetId: TacitusId;
   epoca: number;
@@ -277,6 +304,7 @@ export const membroGruppoRimossoDaVerificare = createAction<{
 }>('gruppi/membroGruppoRimossoDaVerificare');
 
 export const membroGruppoRimosso = createAction<{
+  firmatarioId?: TacitusId;
   groupId: GroupId;
   targetId: TacitusId;
   epoca: number;
@@ -314,14 +342,22 @@ export const messaggioGruppoRicevuto = createAction<{
 export const messaggioGruppoInviato = createAction<{
   groupId: GroupId;
   messaggio: MessaggioGruppo;
+  conservaBozza?: boolean;
 }>('gruppi/messaggioGruppoInviato');
 
 export const invioMessaggioGruppoRichiesto = createAction<GroupId>(
   'gruppi/invioMessaggioGruppoRichiesto',
 );
 
+export const inoltroTestoGruppoRichiesto = createAction<{
+  groupId: GroupId;
+  testo: string;
+}>('gruppi/inoltroTestoGruppoRichiesto');
+
 export const messaggioVocaleGruppoRichiesto = createAction<{
   groupId: GroupId;
+  messageId?: string;
+  creatoIl?: number;
   vocale: MessaggioVocale;
 }>('gruppi/messaggioVocaleGruppoRichiesto');
 
@@ -425,3 +461,8 @@ export const assetSincronizzato = createAction<{
   scopeId: string;
   assetId: string;
 }>('dispositivi/assetSincronizzato');
+
+export const cronologieLocaliEliminate = createAction<{
+  contatti: TacitusId[];
+  gruppi: GroupId[];
+}>('conversazioni/cronologieLocaliEliminate');

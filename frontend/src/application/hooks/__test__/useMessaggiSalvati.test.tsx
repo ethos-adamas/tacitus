@@ -9,38 +9,26 @@ import { identitaLocaleDisponibile } from '../../store/identitaLocaleSlice';
 import { createTestStore } from '../../store/store';
 import { useMessaggiSalvati } from '../useMessaggiSalvati';
 
-const {
-  prepareImagesMock,
-  prepareSavedVoiceMessageMock,
-  salvaFileLocaleMock,
-  saveAlbumMock,
-} = vi.hoisted(() => ({
-  prepareImagesMock: vi.fn(async () => ['data:image/webp;base64,AAA']),
-  prepareSavedVoiceMessageMock: vi.fn(async () => ({
-    blobId: 'saved_voice_blob_0123456789abcde',
-    key: 'A'.repeat(43),
-    iv: 'B'.repeat(16),
-    sha256: 'C'.repeat(43),
-    mimeType: 'audio/webm;codecs=opus',
-    durationMs: 1_900,
-    sizeBytes: 2_048,
-    waveform: [20, 60, 90, 40],
-  })),
-  salvaFileLocaleMock: vi.fn(async () => ({
-    id: 'file-1',
-    name: 'note.pdf',
-    mimeType: 'application/pdf',
-    size: 128,
-  })),
-  saveAlbumMock: vi.fn(async () => undefined),
-}));
-
-vi.mock('../../../infrastructure/album/album', async () => {
-  const actual = await vi.importActual<
-    typeof import('../../../infrastructure/album/album')
-  >('../../../infrastructure/album/album');
-  return { ...actual, prepareImages: prepareImagesMock };
-});
+const { prepareSavedVoiceMessageMock, salvaFileLocaleMock, saveAlbumMock } =
+  vi.hoisted(() => ({
+    prepareSavedVoiceMessageMock: vi.fn(async () => ({
+      blobId: 'saved_voice_blob_0123456789abcde',
+      key: 'A'.repeat(43),
+      iv: 'B'.repeat(16),
+      sha256: 'C'.repeat(43),
+      mimeType: 'audio/webm;codecs=opus',
+      durationMs: 1_900,
+      sizeBytes: 2_048,
+      waveform: [20, 60, 90, 40],
+    })),
+    salvaFileLocaleMock: vi.fn(async () => ({
+      id: 'file-1',
+      name: 'note.pdf',
+      mimeType: 'application/pdf',
+      size: 128,
+    })),
+    saveAlbumMock: vi.fn(async () => undefined),
+  }));
 
 vi.mock('../../../infrastructure/persistence/localPersistence', async () => {
   const actual = await vi.importActual<
@@ -127,10 +115,10 @@ describe('useMessaggiSalvati', () => {
     expect(result.current.messaggi[0].reazioni?.[ALICE_ID]).toBeUndefined();
 
     // When: salva foto e file
-    const photo = new File(['img'], 'foto.png', { type: 'image/png' });
+    const photo = new Uint8Array([5, 6]);
     const doc = new File(['pdf'], 'note.pdf', { type: 'application/pdf' });
     act(() => {
-      result.current.salvaFoto([photo]);
+      void result.current.salvaFoto([photo], 'Vacanza');
       result.current.salvaFile(doc);
     });
 
@@ -138,7 +126,7 @@ describe('useMessaggiSalvati', () => {
     await waitFor(() => {
       expect(result.current.messaggi).toHaveLength(3);
     });
-    expect(prepareImagesMock).toHaveBeenCalledWith([photo]);
+    expect(result.current.messaggi.find(m => m.album)?.testo).toBe('Vacanza');
     expect(saveAlbumMock).toHaveBeenCalledTimes(1);
     expect(salvaFileLocaleMock).toHaveBeenCalledWith(ALICE_ID, doc);
     expect(result.current.messaggi.some(m => m.album?.count === 1)).toBe(true);
@@ -149,15 +137,13 @@ describe('useMessaggiSalvati', () => {
 
   it('espone gli errori allegato nello slice feedback', async () => {
     // Given
-    prepareImagesMock.mockRejectedValueOnce(new Error('Formato non valido'));
+    saveAlbumMock.mockRejectedValueOnce(new Error('Formato non valido'));
     const { store, wrapper } = setup();
     const { result } = renderHook(() => useMessaggiSalvati(), { wrapper });
 
     // When
     act(() => {
-      result.current.salvaFoto([
-        new File(['bad'], 'bad.gif', { type: 'image/gif' }),
-      ]);
+      void result.current.salvaFoto([new Uint8Array([5, 6])]);
     });
 
     // Then
@@ -208,9 +194,7 @@ describe('useMessaggiSalvati', () => {
 
     // When
     act(() => {
-      result.current.salvaFoto([
-        new File(['img'], 'foto.png', { type: 'image/png' }),
-      ]);
+      void result.current.salvaFoto([new Uint8Array([5, 6])]);
       result.current.salvaFile(
         new File(['pdf'], 'note.pdf', { type: 'application/pdf' }),
       );

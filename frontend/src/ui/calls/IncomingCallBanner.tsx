@@ -34,7 +34,7 @@ const IncomingCallBanner = ({
       role="alertdialog"
       aria-label="Chiamata in arrivo"
       aria-modal="false">
-      <div className="incoming-call-info">
+      <div data-private className="incoming-call-info">
         <span
           className="avatar incoming-call-avatar"
           data-field={contactField(chiamataInArrivo.fromId)}

@@ -200,34 +200,40 @@ export const prepareImages = async (files: File[]): Promise<Uint8Array[]> => {
         canvas.getContext('2d');
       if (!context) throw new Error('Conversione foto non disponibile.');
       context.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
-      const blob = await new Promise<Blob | null>(resolve =>
-        canvas.toBlob(resolve, 'image/webp', 0.85),
-      );
-      const rawImage =
-        blob?.type === 'image/webp'
-          ? new Uint8Array(await blob.arrayBuffer())
-          : encodeWebP(
-              new Uint8Array(
-                context.getImageData(0, 0, canvas.width, canvas.height).data,
-              ),
-              canvas.width,
-              canvas.height,
-            );
-      let image: Uint8Array;
-      try {
-        image = stripImageMetadata(rawImage);
-      } catch {
-        throw new Error('Impossibile rimuovere i metadati dalla foto.');
-      }
-      if (image.length > MAX_IMAGE_BYTES)
-        throw new Error(
-          'Foto troppo grande: massimo 5 MiB dopo la conversione.',
-        );
-      validateWebP(image, { allowIccp: false });
-      images.push(image);
+      images.push(await encodeAlbumCanvas(canvas, context, 0.85));
     } finally {
       bitmap.close();
     }
   }
   return images;
+};
+
+export const encodeAlbumCanvas = async (
+  canvas: HTMLCanvasElement,
+  context: CanvasRenderingContext2D,
+  quality: number,
+): Promise<Uint8Array> => {
+  const blob = await new Promise<Blob | null>(resolve =>
+    canvas.toBlob(resolve, 'image/webp', quality),
+  );
+  const rawImage =
+    blob?.type === 'image/webp'
+      ? new Uint8Array(await blob.arrayBuffer())
+      : encodeWebP(
+          new Uint8Array(
+            context.getImageData(0, 0, canvas.width, canvas.height).data,
+          ),
+          canvas.width,
+          canvas.height,
+        );
+  let image: Uint8Array;
+  try {
+    image = stripImageMetadata(rawImage);
+  } catch {
+    throw new Error('Impossibile rimuovere i metadati dalla foto.');
+  }
+  if (image.length > MAX_IMAGE_BYTES)
+    throw new Error('Foto troppo grande: massimo 5 MiB dopo la conversione.');
+  validateWebP(image, { allowIccp: false });
+  return image;
 };

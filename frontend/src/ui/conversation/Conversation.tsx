@@ -1,3 +1,4 @@
+import { disposizioneMessaggio } from '../../domain/cronologia';
 import { lazy, memo, Suspense, useCallback, useMemo, useState } from 'react';
 import { Ellipsis, PenLine, Phone, Plus, QrCode, Video } from 'lucide-react';
 import { useConversazioneAttiva } from '../../application/hooks/useConversazioneAttiva';
@@ -39,6 +40,7 @@ import { Button } from '../kit/Button';
 import ConversationShell from './ConversationShell';
 import MessageBubbleRow from './MessageBubbleRow';
 import MessageComposer from './MessageComposer';
+import { PendingVoiceRecordings } from './PendingVoiceRecordings';
 import PinnedMessageBanner from './PinnedMessageBanner';
 import { useConversationTimeline } from './useConversationTimeline';
 
@@ -168,6 +170,7 @@ const ConversationContent = ({
   relationship,
 }: ConversationContentProps) => {
   const connection = useSelector(state => state.connessioneRelay);
+  const privacy = useSelector(state => state.preferenzeChat.ultraPrivacy);
   const theme = useSelector(state => state.tema.effettivo);
   const ownId = useSelector(state =>
     state.identitaLocale.stato === 'pronta'
@@ -189,12 +192,13 @@ const ConversationContent = ({
     ? 'Scrivi un messaggio…'
     : 'Riattiva il contatto per scrivere';
   const photosDisabled =
-    connection !== 'online' ||
     !canSendText ||
-    secureSession !== 'pronta' ||
-    !contactOnline;
+    (!relationship.offlineCapable &&
+      (connection !== 'online' ||
+        secureSession !== 'pronta' ||
+        !contactOnline));
   const photosDisabledTitle =
-    canSendText && !contactOnline
+    photosDisabled && canSendText && !contactOnline
       ? 'Le foto possono essere inviate quando il contatto è online'
       : undefined;
   const status = contactStatusLabel(contactState);
@@ -478,7 +482,7 @@ const ConversationContent = ({
           className="contact-settings-trigger icon-button"
           onClick={timeline.openSettings}
           aria-label="Impostazioni del contatto"
-          title={`Opzioni di ${displayName}`}>
+          title={privacy ? 'Opzioni chat' : `Opzioni di ${displayName}`}>
           <Ellipsis size={22} aria-hidden="true" />
         </Button>
       }
@@ -555,8 +559,17 @@ const ConversationContent = ({
       unreadReactionCount={conversation.reazioniNonLette?.length ?? 0}
       onJumpUnreadReaction={handleJumpUnreadReaction}
       history={timeline.visibleMessages.map((message, index) => {
+        const prev =
+          timeline.visibleMessages[index - 1] ??
+          timeline.previousBoundaryMessage;
         const next =
           timeline.visibleMessages[index + 1] ?? timeline.nextBoundaryMessage;
+        const layout = disposizioneMessaggio(
+          prev,
+          message,
+          next,
+          timeline.firstUnreadId,
+        );
         return (
           <MessageBubbleRow
             key={message.id}
@@ -574,7 +587,13 @@ const ConversationContent = ({
                   )
                 : undefined
             }
-            showTimestamp={next?.direzione !== message.direzione}
+            {...layout}
+            selected={timeline.actions.selected.has(message.id)}
+            onSelect={
+              timeline.actions.selected.size
+                ? timeline.actions.toggle
+                : undefined
+            }
             pinned={pinnedMessageIds.has(message.id)}
             highlighted={timeline.highlightedMessageId === message.id}
             highlightRanges={timeline.rangesByMessageId?.get(message.id)}
@@ -597,6 +616,7 @@ const ConversationContent = ({
         pinDisabled,
         onTogglePin: handleTogglePinFromMenu,
       }}
+      composerPrefix={<PendingVoiceRecordings scopeId={contact.tacitusId} />}
       composer={
         <ConversationComposer
           key={contact.tacitusId}
@@ -614,7 +634,7 @@ const ConversationContent = ({
           onChange={aggiornaBozza}
           onSend={invia}
           onSendVoice={inviaMessaggioVocale}
-          voiceDisabled={!canSendText || connection !== 'online'}
+          voiceDisabled={!canSendText}
         />
       }
     />

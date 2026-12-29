@@ -59,6 +59,22 @@ CREATE TABLE IF NOT EXISTS group_rooms (
     updated_at INTEGER NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS group_role_changes (
+    group_id TEXT NOT NULL,
+    revision INTEGER NOT NULL,
+    owner_id TEXT NOT NULL,
+    owner_identity_nickname TEXT NOT NULL,
+    owner_public_key BLOB NOT NULL,
+    target_id TEXT NOT NULL,
+    target_identity_nickname TEXT NOT NULL,
+    target_public_key BLOB NOT NULL,
+    action TEXT NOT NULL,
+    member_epoch INTEGER NOT NULL,
+    signature BLOB NOT NULL,
+    PRIMARY KEY (group_id, revision),
+    FOREIGN KEY (group_id) REFERENCES group_rooms(group_id) ON DELETE CASCADE
+);
+
 CREATE TABLE IF NOT EXISTS group_members (
     group_id TEXT NOT NULL,
     tacitus_id TEXT NOT NULL,
@@ -94,6 +110,7 @@ CREATE TABLE IF NOT EXISTS group_revocations (
     group_id TEXT NOT NULL,
     target_id TEXT NOT NULL,
     epoch INTEGER NOT NULL,
+    issuer_id TEXT,
     revocation_signature BLOB NOT NULL,
     updated_at INTEGER NOT NULL,
     PRIMARY KEY (group_id, target_id),
@@ -199,6 +216,14 @@ CREATE TABLE IF NOT EXISTS voice_blobs (
 );
 CREATE INDEX IF NOT EXISTS idx_voice_blobs_expires ON voice_blobs (expires_at);
 
+CREATE TABLE IF NOT EXISTS attachment_blocks (
+    digest TEXT PRIMARY KEY,
+    ciphertext BLOB NOT NULL,
+    size_bytes INTEGER NOT NULL,
+    expires_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_attachment_expiration ON attachment_blocks (expires_at, size_bytes);
+
 CREATE TABLE IF NOT EXISTS sync_blobs (
     seq INTEGER PRIMARY KEY AUTOINCREMENT,
     blob_id TEXT NOT NULL UNIQUE,
@@ -286,6 +311,7 @@ pub(super) fn migra_schema_conn(conn: &mut Connection) -> Result<(), ErroreStora
         "INTEGER NOT NULL DEFAULT 0",
     )?;
     ensure_column(conn, "identities_meta", "public_key", "BLOB")?;
+    ensure_column(conn, "group_revocations", "issuer_id", "TEXT")?;
     ensure_column(conn, "group_rooms", "creator_identity_nickname", "TEXT")?;
     ensure_column(conn, "group_invites", "creator_identity_nickname", "TEXT")?;
     ensure_column(conn, "offline_queue", "target_device_id", "TEXT")?;
