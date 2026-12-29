@@ -744,7 +744,7 @@ it('mostra il badge non letto sul pulsante Novità e il link GitHub, apre la cro
   await waitFor(() => expect(document.activeElement).toBe(changelogButton));
 });
 
-it('mostra "Novità" nel footer delle Impostazioni prima della lettura, "Letto" dopo la lettura e il link GitHub', async () => {
+it('mostra "Novità" nel footer delle Impostazioni prima della lettura e "Letto" dopo, con GitHub solo in intestazione', async () => {
   // Given: client aggiornato da una versione precedente (3.3.0)
   const storage = stubMemoryLocalStorage({
     [CHANGELOG_LAST_READ_VERSION_KEY]: '3.3.0',
@@ -761,7 +761,7 @@ it('mostra "Novità" nel footer delle Impostazioni prima della lettura, "Letto" 
   // When: apre Impostazioni prima di leggere le novità
   fireEvent.click(settingsButton);
 
-  // Then: footer mostra pulsante changelog con badge "Novità" e link GitHub
+  // Then: il footer mostra il pulsante Novità, il link GitHub resta solo nell’intestazione
   const settingsChangelogButton = document.querySelector(
     '.settings-changelog-button',
   ) as HTMLButtonElement;
@@ -773,14 +773,14 @@ it('mostra "Novità" nel footer delle Impostazioni prima della lettura, "Letto" 
       ?.textContent,
   ).toBe('Novità');
 
-  const footerGithubLink = document.querySelector(
-    '.settings-footer-actions a.project-github-link',
-  );
-  expect(footerGithubLink?.getAttribute('href')).toBe(
-    'https://github.com/ethos-adamas/tacitus',
-  );
-  expect(footerGithubLink?.getAttribute('target')).toBe('_blank');
-  expect(footerGithubLink?.getAttribute('rel')).toBe('noopener noreferrer');
+  expect(
+    document.querySelector('.settings-panel a[href*="github.com"]'),
+  ).toBeNull();
+  const links = document.querySelectorAll(`a[href="${GITHUB_REPO_URL}"]`);
+  expect(links).toHaveLength(1);
+  expect(links[0].closest('.app-header')).not.toBeNull();
+  expect(links[0].getAttribute('target')).toBe('_blank');
+  expect(links[0].getAttribute('rel')).toBe('noopener noreferrer');
 
   // When: clicca il pulsante nel footer per aprire le novità
   fireEvent.click(settingsChangelogButton);

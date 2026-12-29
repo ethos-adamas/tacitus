@@ -596,7 +596,7 @@ test.describe('Tacitus 3.4.0 — Liquid Glass, Changelog & GitHub Link', () => {
       headerChangelogBtn.locator('.changelog-unread-dot'),
     ).toBeVisible();
 
-    // And: nelle Impostazioni la voce versione segnala v3.4.0 "Novità" e il footer espone il link GitHub
+    // And: nelle Impostazioni la versione segnala "Novità" e GitHub resta in intestazione
     await page.getByLabel('Impostazioni', { exact: true }).click();
     const settingsChangelogBtn = page.locator('.settings-changelog-button');
     await expect(settingsChangelogBtn).toBeVisible();
@@ -605,9 +605,10 @@ test.describe('Tacitus 3.4.0 — Liquid Glass, Changelog & GitHub Link', () => {
       `Tacitus v${CURRENT_VERSION}`,
     );
     await expect(settingsChangelogBtn).toContainText('Novità');
-    await assertGitHubLink(
-      page.locator(`.settings-footer a[href="${GITHUB_REPO_URL}"]`),
-    );
+    await expect(
+      page.locator('.settings-panel a[href*="github.com"]'),
+    ).toHaveCount(0);
+    await expect(page.locator(`a[href="${GITHUB_REPO_URL}"]`)).toHaveCount(1);
     await page.keyboard.press('Escape');
     await expect(page.locator('.settings-panel')).toHaveCount(0);
 

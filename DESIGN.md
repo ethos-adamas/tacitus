@@ -329,6 +329,8 @@ Fields use the input surface, a 1px line border, 12px corners and the reading fo
 
 Contact rows are 60px desktop and 64px phone, with 40/44px field-coloured avatars, a single-line name and status, and an unread pill on the right. Contacts with a local-only nickname show a quiet monochrome Lucide `PenLine` icon (`.contact-renamed-icon`) beside the truncated single-line name while keeping the original nickname discoverable via tooltip and global search, without changing row height across any theme. Selection fills the row with the selection tone. Offline and reactivation-required rows dim their avatar to 45%. Intents and blocked identities use a dashed empty avatar.
 
+The settings footer opens the release notes and shows the version with its *Novità* or *Letto* badge. The GitHub link stays in the app header.
+
 ### Conversation band
 
 The signature component: in Light, Dark and Rétro, the open Conversazione's header is filled with the Contatto's field and set in its ink, the avatar inverts (ink fill, field letter), and Riattiva becomes an outlined pill in the band's ink. In **Evangelion**, the header becomes a **Status Plate MAGI**: a dark obsidian console plate carrying the Contatto's colour field as a left accent bar, bottom edge hairline and solid field-coloured avatar, while preserving the fixed `64px` band height. When a Contatto is renamed locally, the band pairs the displayed name with the monochrome `PenLine` icon and places a single-line `originale: <nick>` hint inline on the status row so the `64px` height stays fixed with zero layout shift across all four themes (`light`, `dark`, `retro`, `evangelion`).

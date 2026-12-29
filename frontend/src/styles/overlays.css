@@ -1278,28 +1278,12 @@
   color: var(--toast-ink);
 }
 
-/* Changelog & GitHub repository links (all 4 themes) */
+/* Changelog */
 .settings-footer {
   display: flex;
   align-items: center;
-  justify-content: space-between;
-  gap: 8px;
   padding-top: 12px;
   border-top: 1px solid var(--line);
-}
-
-.settings-footer-actions {
-  display: flex;
-  align-items: center;
-  gap: 4px;
-  flex-shrink: 0;
-}
-
-.settings-footer-actions > .project-github-link {
-  width: 36px;
-  min-width: 36px;
-  height: 36px;
-  min-height: 36px;
 }
 
 .settings-changelog-button {

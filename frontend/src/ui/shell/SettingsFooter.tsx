@@ -1,7 +1,6 @@
 import { forwardRef } from 'react';
 import { ScrollText } from 'lucide-react';
 import { Button } from '../kit/Button';
-import { GitHubLink } from './GitHubLink';
 
 type ChangelogTriggerButtonProps = {
   unread: boolean;
@@ -64,8 +63,5 @@ export const SettingsFooter = ({
         {unread ? 'Novità' : 'Letto'}
       </span>
     </Button>
-    <div className="settings-footer-actions">
-      <GitHubLink />
-    </div>
   </div>
 );
