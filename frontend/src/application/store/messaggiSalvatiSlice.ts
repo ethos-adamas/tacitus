@@ -1,4 +1,4 @@
-import { createSlice, type PayloadAction } from '@reduxjs/toolkit';
+import { createSlice, original, type PayloadAction } from '@reduxjs/toolkit';
 import {
   applicaMessaggioFissato,
   unisciMessaggiFissati,
@@ -13,6 +13,7 @@ import { unisciMessaggiCronologici } from '../../domain/mergeIdentita';
 import {
   creaMessaggiSalvati,
   type MessaggiSalvati,
+  type OrigineNota,
 } from '../../domain/messaggiSalvati';
 import type { TacitusId } from '../../domain/tacitusId';
 import { conversazioneSelezionata } from './conversazioniSlice';
@@ -97,7 +98,29 @@ const messaggiSalvatiSlice = createSlice({
       );
       state.dati.messaggi = messaggi;
     },
-    messaggiSalvatiUniti: (state, { payload }: PayloadAction<Messaggio[]>) => {
+    messaggiSalvatiUniti: (
+      state,
+      { payload }: PayloadAction<Messaggio[] | { origini: OrigineNota[] }>,
+    ) => {
+      if (!Array.isArray(payload)) {
+        const byId = new Map(payload.origini.map(item => [item.id, item]));
+        // Only draft notes we actually repair, even on a large saved history.
+        const notes = original(state.dati.messaggi)!;
+        for (let index = 0; index < notes.length; index += 1) {
+          const note = notes[index];
+          const item = byId.get(note.id);
+          if (!item) continue;
+          if (
+            !note.origine &&
+            note.direzione === 'inviato' &&
+            note.creatoIl === item.creatoIl
+          )
+            state.dati.messaggi[index].origine = item.origine;
+          byId.delete(note.id);
+          if (!byId.size) break;
+        }
+        return;
+      }
       const { uniti } = unisciMessaggiCronologici(state.dati.messaggi, payload);
       state.dati.messaggi = uniti;
     },

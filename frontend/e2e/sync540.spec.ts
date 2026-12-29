@@ -1,3 +1,4 @@
+import { resolve } from 'node:path';
 import { test } from './compiledApp.js';
 import {
   chromium,
@@ -50,6 +51,31 @@ test('11 · foto profilo locale, invio, recupero dopo assenza e rimozione', asyn
   await expectNoOwnPhoto(other);
   await restart(page);
   await expectNoOwnPhoto(page);
+});
+
+test('9 · il secondo dispositivo conserva la provenienza dei messaggi salvati dopo il riavvio', async ({
+  browser,
+  page,
+}) => {
+  // Given
+  await register(page, alice);
+  const sender = await addRecipient(browser, page);
+  const other = await pairDevice(browser, page);
+  await sendMessage(sender, message);
+
+  // When
+  await saveChatMessage(page);
+  await openSaved(page);
+  await expectSource(page);
+  await openSaved(other);
+  await expectNote(other, message);
+
+  // Then
+  await expectSource(other);
+  await restart(other);
+  await openSaved(other);
+  await expectSource(other);
+  await jumpToOriginal(other);
 });
 
 test('10 · nome e avatar della fonte a sinistra, nota personale a destra e ritorno al messaggio originale', async ({
@@ -389,6 +415,58 @@ const expectReceivedLayout = async (page: Page) => {
   expect(ink).toBeGreaterThan(240);
 };
 
+test('9a · un nuovo dispositivo riceve la cronologia con la fonte delle note preesistenti', async ({
+  browser,
+  page,
+}) => {
+  // Given
+  await register(page, alice);
+  const sender = await addRecipient(browser, page);
+  await sendMessage(sender, message);
+  await saveChatMessage(page);
+  await openSaved(page);
+  await expectSource(page);
+
+  // When
+  const other = await pairDevice(browser, page);
+  await openSaved(other);
+  await expectNote(other, message);
+
+  // Then
+  await expectSource(other);
+  await restart(other);
+  await openSaved(other);
+  await expectSource(other);
+  await jumpToOriginal(other);
+});
+
+test('9b · il dispositivo offline recupera il messaggio salvato e il suo collegamento', async ({
+  browser,
+  page,
+}) => {
+  // Given
+  await register(page, alice);
+  const sender = await addRecipient(browser, page);
+  const other = await pairDevice(browser, page);
+  await goOffline(other);
+
+  // When
+  await sendMessage(sender, message);
+  await saveChatMessage(page);
+  await openSaved(page);
+  await expectSource(page);
+  await reconnect(other);
+  await openSaved(other);
+  await expectNote(other, message);
+
+  // Then
+  await expectSource(other);
+  await restart(other);
+  await openSaved(other);
+  await expectSource(other);
+  await jumpToOriginal(other);
+});
+
 const goOffline = async (page: Page) => {
   await page.context().setOffline(true);
   await page.reload();
@@ -396,6 +474,263 @@ const goOffline = async (page: Page) => {
     page.getByRole('button', { name: /Messaggi salvati.*Offline/ }),
   ).toBeVisible();
 };
+
+test('9c · la fonte di un proprio messaggio salvato è disponibile anche sul secondo dispositivo', async ({
+  browser,
+  page,
+}) => {
+  // Given
+  await register(page, alice);
+  await addRecipient(browser, page);
+  const other = await pairDevice(browser, page);
+  await openChat(page, bea);
+  await sendMessage(page, message);
+
+  // When
+  await saveChatMessage(page);
+  await openSaved(page);
+  await expectSource(page);
+  await openSaved(other);
+  await expectNote(other, message);
+
+  // Then
+  await expectSource(other);
+  await restart(other);
+  await openSaved(other);
+  await expectSource(other);
+  await jumpToOriginal(other);
+});
+
+test('9d · salvare offline e riconnettersi conserva il collegamento su entrambi i dispositivi', async ({
+  browser,
+  page,
+}) => {
+  // Given
+  await register(page, alice);
+  const sender = await addRecipient(browser, page);
+  const other = await pairDevice(browser, page);
+  await sendMessage(sender, message);
+  await openChat(page, bea);
+  await expectNote(page, message);
+  await goOffline(page);
+
+  // When
+  await saveChatMessage(page);
+  await openSaved(page);
+  await expectSource(page);
+  await reconnect(page);
+  await openSaved(other);
+  await expectNote(other, message);
+
+  // Then
+  await expectSource(other);
+  await restart(other);
+  await openSaved(other);
+  await expectSource(other);
+  await jumpToOriginal(other);
+});
+
+test('9e · due messaggi salvati insieme, uno modificato, conservano entrambe le fonti', async ({
+  browser,
+  page,
+}) => {
+  // Given
+  await register(page, alice);
+  const sender = await addRecipient(browser, page);
+  const second = 'Il 27 gennaio';
+  const first = 'Partiamo da Napoli';
+  await sendMessage(sender, first);
+  await note(sender, first).click({ button: 'right' });
+  await sender.getByRole('button', { name: 'Modifica', exact: true }).click();
+  await sender.getByRole('textbox', { name: 'Messaggio' }).fill(message);
+  await sender.getByRole('button', { name: 'Salva modifica' }).click();
+  await expectNote(page, message);
+  await sendMessage(sender, second);
+  await expectNote(page, second);
+
+  // When
+  await note(page).click({ button: 'right' });
+  await page.getByRole('button', { name: 'Seleziona', exact: true }).click();
+  await note(page, second)
+    .getByRole('button', { name: 'Seleziona messaggio' })
+    .click();
+  await page
+    .getByRole('button', { name: 'Salva nei messaggi salvati' })
+    .click();
+  await openSaved(page);
+  await expectSource(page);
+  await expect(
+    note(page, second).getByRole('button', { name: new RegExp(bea) }),
+  ).toBeVisible();
+  await restart(page);
+  const other = await pairDevice(browser, page);
+  await openSaved(other);
+  await expectNote(other, second);
+
+  // Then
+  await restart(other);
+  await openSaved(other);
+  await expectSource(other);
+  await expect(
+    note(other, second).getByRole('button', { name: new RegExp(bea) }),
+  ).toBeVisible();
+  await jumpToOriginal(other);
+});
+
+test('9f · due dispositivi salvano lo stesso messaggio prima di riconnettersi', async ({
+  browser,
+  page,
+}) => {
+  // Given
+  await register(page, alice);
+  const sender = await addRecipient(browser, page);
+  const other = await pairDevice(browser, page);
+  await sendMessage(sender, message);
+  for (const device of [page, other]) {
+    await openChat(device, bea);
+    await expectNote(device, message);
+    await goOffline(device);
+  }
+
+  // When
+  for (const device of [page, other]) {
+    await saveChatMessage(device);
+    await openSaved(device);
+    await expectSource(device);
+  }
+  await reconnect(page);
+  await reconnect(other);
+  await openChat(page, bea);
+  await sendMessage(page, 'Riconnessa');
+  await openChat(other, bea);
+  await expectNote(other, 'Riconnessa');
+
+  // Then
+  for (const device of [page, other]) {
+    await restart(device);
+    await openSaved(device);
+    await expect(note(device).first()).toBeVisible();
+    await expect(source(device)).toHaveCount(await note(device).count());
+  }
+});
+
+test('9g · il nuovo dispositivo conserva la nota quando il contatto è stato rimosso', async ({
+  browser,
+  page,
+}) => {
+  // Given
+  await register(page, alice);
+  const sender = await addRecipient(browser, page);
+  const alias = 'Bea Viaggi';
+  await page.getByRole('button', { name: 'Impostazioni del contatto' }).click();
+  await page.getByRole('button', { name: 'Imposta nome locale' }).click();
+  await page.getByRole('textbox', { name: 'Nome locale' }).fill(alias);
+  await page.getByRole('button', { name: 'Salva', exact: true }).click();
+  await page.keyboard.press('Escape');
+  await expect(page.getByRole('heading', { name: alias })).toBeVisible();
+  await sendMessage(sender, message);
+  await note(page).click({ button: 'right' });
+  await page
+    .getByRole('button', { name: 'Salva nei messaggi salvati' })
+    .click();
+  await openSaved(page);
+  const byAlias = (device: Page) =>
+    note(device).getByRole('button', { name: new RegExp(alias) });
+  await expect(byAlias(page)).toBeVisible();
+
+  // When
+  await openChat(page, alias);
+  await page.getByRole('button', { name: 'Impostazioni del contatto' }).click();
+  await page.getByRole('tab', { name: 'Gestione' }).click();
+  await page.getByRole('button', { name: 'Rimuovi contatto' }).click();
+  await page.getByRole('button', { name: 'Rimuovi definitivamente' }).click();
+  await expect(page.getByRole('alertdialog')).toBeHidden();
+  const other = await pairDevice(browser, page);
+
+  // Then
+  await openSaved(page);
+  await openSaved(other);
+  await expectNote(other, message);
+  await expect(note(page)).toContainText(/Bea Viaggi|Contatto non disponibile/);
+  await expect(note(other)).toContainText(
+    /Bea Viaggi|Contatto non disponibile/,
+  );
+  await restart(other);
+  await openSaved(other);
+  await expect(note(other)).toContainText(
+    /Bea Viaggi|Contatto non disponibile/,
+  );
+});
+
+// Copiare le dist pubblicate in <cartella>/5.2.3 e <cartella>/5.3.0.
+// Da frontend, TACITUS_RELEASES_DIR=<cartella> npx playwright test e2e/sync540.spec.ts -g '9h ·'
+const releases = process.env.TACITUS_RELEASES_DIR;
+if (releases) {
+  test('9h · recupera il nome e il collegamento già presenti sull’altro dispositivo', async ({
+    browser,
+    page,
+    app,
+    otherApp,
+    bundle,
+  }) => {
+    test.setTimeout(100_000);
+    const showVersion = async (device: Page, version: string) => {
+      await backToList(device);
+      await openProfile(device);
+      const marker =
+        version === 'candidate'
+          ? profile(device).getByRole('group', { name: 'Foto profilo' })
+          : profile(device).getByRole('button', { name: new RegExp(version) });
+      await expect(marker).toBeVisible({ timeout: 1_000 });
+      await device.keyboard.press('Escape');
+    };
+    const waitUpdated = async (device: Page, version: string) => {
+      await expect(async () => {
+        await restart(device);
+        await showVersion(device, version);
+      }).toPass({ timeout: 18_000 });
+    };
+
+    // Given
+    await otherApp.publish(resolve(releases, '5.2.3'));
+    await app.publish(resolve(releases, '5.3.0'));
+    await register(page, alice);
+    const sender = await addRecipient(browser, page);
+    const other = await pairDevice(browser, page, otherApp.url);
+    await showVersion(other, '5.2.3');
+    await sendMessage(sender, message);
+    await saveChatMessage(page);
+    await openSaved(page);
+    await expectSource(page);
+    await openSaved(other);
+    await expectNote(other, message);
+    await otherApp.publish(resolve(releases, '5.3.0'));
+    await waitUpdated(other, '5.3.0');
+    await restart(page);
+    await openSaved(page);
+    await expectSource(page);
+    await openSaved(other);
+    await expectNote(other, message);
+
+    // When
+    await expect(source(other)).toHaveCount(0);
+    await otherApp.publish(bundle);
+    await app.publish(bundle);
+    await waitUpdated(other, 'candidate');
+    await waitUpdated(page, 'candidate');
+    await openSaved(page);
+    await expectSource(page);
+    await openSaved(other);
+
+    // Then
+    await expectNote(other, message);
+    await expectSource(other);
+    await restart(other);
+    await openSaved(other);
+    await expectSource(other);
+    await jumpToOriginal(other);
+  });
+}
 
 test('11a · contatto e dispositivo assenti ricevono la nuova foto al rientro', async ({
   browser,

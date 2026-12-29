@@ -8,6 +8,10 @@ import {
 } from './messaggi';
 import { parseTacitusId } from './tacitusId';
 
+export type OrigineNota = Pick<Messaggio, 'id' | 'creatoIl'> & {
+  origine: NonNullable<Messaggio['origine']>;
+};
+
 export const parseOrigineSalvata = (value: unknown): Messaggio['origine'] => {
   if (!value || typeof value !== 'object' || Array.isArray(value))
     return undefined;

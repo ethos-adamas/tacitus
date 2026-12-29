@@ -14,6 +14,7 @@ import {
   type SyncHandshakeMessage,
 } from '../../../infrastructure/security/deviceSyncCrypto';
 import type { RootState } from '../../store/rootReducer';
+import { improntaOriginiSalvate } from './originiSalvate';
 import {
   inviaFotoAlDispositivo,
   richiediFotoAlDispositivo,
@@ -409,9 +410,11 @@ export const runPostHandshakeSync = async (
   }
 
   const latest = getState() as RootState;
+  const savedOrigins = await improntaOriginiSalvate(latest);
   await sendEncryptedEnvelope(ctx, peerDeviceId, {
     kind: 'sync.vector',
     vector: latest.dispositivi.vettoreSync,
+    ...(savedOrigins ? { savedOrigins } : {}),
   });
 
   if (

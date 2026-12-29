@@ -45,7 +45,11 @@ import {
   type MessaggioFissato,
 } from '../../../domain/messaggi';
 import type { ConsensoFoto } from '../../../domain/persistenza';
-import { parseMessaggioSalvato } from '../../../domain/messaggiSalvati';
+import {
+  parseMessaggioSalvato,
+  parseOrigineSalvata,
+  type OrigineNota,
+} from '../../../domain/messaggiSalvati';
 import type { SceltaTema } from '../../../domain/preferenze';
 import {
   parseNicknameLocale,
@@ -98,7 +102,7 @@ export type DeviceSyncEnvelope =
       assetId: string;
     }
   | { kind: 'sync.asset_status'; requestId: string; available: boolean }
-  | { kind: 'sync.vector'; vector: VettoreStatoSync }
+  | { kind: 'sync.vector'; vector: VettoreStatoSync; savedOrigins?: string }
   | { kind: 'sync.delta'; entries: EventoLogSync[] }
   | { kind: 'sync.snapshot_request' }
   | { kind: 'sync.snapshot_profile'; ownerId: TacitusId; foto: FotoProfilo }
@@ -162,6 +166,7 @@ export type DeviceSyncEnvelope =
       kind: 'sync.snapshot_saved';
       messaggi: Messaggio[];
       messaggiFissati?: MessaggioFissato[];
+      origini?: OrigineNota[];
     }
   | {
       kind: 'sync.asset_blob';
@@ -1142,7 +1147,15 @@ export const parseDecryptedEnvelope = (
   switch (value.kind) {
     case 'sync.vector': {
       const vector = parseSyncVector(value.vector);
-      return vector ? { kind: 'sync.vector', vector } : undefined;
+      const { savedOrigins } = value;
+      if (!vector) return;
+      if (savedOrigins === undefined) return { kind: 'sync.vector', vector };
+      if (
+        typeof savedOrigins !== 'string' ||
+        !SYNC_SHA256_32B_RE.test(savedOrigins)
+      )
+        return;
+      return { kind: 'sync.vector', vector, savedOrigins };
     }
     case 'sync.delta': {
       if (!Array.isArray(value.entries)) return undefined;
@@ -1371,6 +1384,33 @@ export const parseDecryptedEnvelope = (
         parseMessaggioSalvato,
       );
       if (!messaggi) return undefined;
+      if (value.origini !== undefined) {
+        if (
+          !Array.isArray(value.origini) ||
+          value.origini.length > MAX_CHUNK_ITEMS ||
+          messaggi.length ||
+          value.messaggiFissati !== undefined
+        )
+          return;
+        const origini: OrigineNota[] = [];
+        const seen = new Set<string>();
+        for (const entry of value.origini) {
+          if (!isRecord(entry)) return;
+          const { id, creatoIl } = entry;
+          const origine = parseOrigineSalvata(entry.origine);
+          if (
+            !origine ||
+            typeof id !== 'string' ||
+            !isValidPinTargetMessageId(id) ||
+            seen.has(id) ||
+            !isPositiveSafeInt(creatoIl)
+          )
+            return;
+          seen.add(id);
+          origini.push({ id, creatoIl, origine });
+        }
+        return { kind: value.kind, messaggi, origini };
+      }
       let messaggiFissati: MessaggioFissato[] | undefined;
       if (value.messaggiFissati !== undefined) {
         messaggiFissati = parsePinnedMessagesArray(value.messaggiFissati);

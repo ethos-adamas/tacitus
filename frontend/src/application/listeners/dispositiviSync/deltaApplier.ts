@@ -115,6 +115,7 @@ import {
 import type { RootState } from '../../store/rootReducer';
 import { sceltaTemaCambiata } from '../../store/temaSlice';
 import type { DeviceSyncEnvelope } from './envelopeCodec';
+import { fonteDisponibile, inviaOriginiMancanti } from './originiSalvate';
 import {
   getAllSiblingDevices,
   sanitizeRecoveredMembers,
@@ -850,6 +851,14 @@ export const handleDecryptedEnvelope = async (
         kind: 'sync.delta',
         entries,
       }));
+      if (envelope.savedOrigins) {
+        await inviaOriginiMancanti(
+          ctx,
+          getState() as RootState,
+          fromDeviceId,
+          envelope.savedOrigins,
+        );
+      }
       return;
     }
     case 'sync.snapshot_request': {
@@ -1218,6 +1227,13 @@ export const handleDecryptedEnvelope = async (
     }
     case 'sync.snapshot_saved':
     case 'sync.migration_saved': {
+      if (envelope.kind === 'sync.snapshot_saved' && envelope.origini) {
+        const origini = envelope.origini.filter(item =>
+          fonteDisponibile(state, item.origine),
+        );
+        if (origini.length) dispatch(messaggiSalvatiUniti({ origini }));
+        return;
+      }
       ctx.setApplyingRemoteSync(true);
       try {
         if (envelope.messaggi.length > 0) {

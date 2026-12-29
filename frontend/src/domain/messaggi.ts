@@ -630,7 +630,8 @@ export const unisciMessaggiCronologici = <
       !incoming.file?.kind &&
       (incoming.creatoIl > last.creatoIl ||
         (incoming.creatoIl === last.creatoIl &&
-          incoming.id.localeCompare(last.id) > 0))
+          incoming.id.localeCompare(last.id) > 0)) &&
+      !esistenti.some(item => item.id === incoming.id)
     ) {
       return { uniti: [...esistenti, incoming], aggiunti: 1 };
     }
@@ -682,6 +683,9 @@ export const unisciMessaggiCronologici = <
         piuRecente(item.organizzazione, existing.organizzazione)
       ) {
         updated = { ...updated, organizzazione: item.organizzazione };
+      }
+      if (item.origine && !existing.origine) {
+        updated = { ...updated, origine: item.origine };
       }
       if (
         item.file?.kind &&
