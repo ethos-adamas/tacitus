@@ -1,4 +1,5 @@
 import { createAssetAvailability } from './assetAvailability';
+import { createAssetFramePacing } from './assetFramePacing';
 import type { UnknownAction } from '@reduxjs/toolkit';
 import type { GroupId, MessaggioGruppo } from '../../../domain/gruppi';
 import {
@@ -59,6 +60,7 @@ export const SYNC_ASSET_WINDOW_SIZE = 4;
 const SYNC_ASSET_ACK_TIMEOUT_MS = 15_000;
 const SYNC_ASSET_INCOMING_TIMEOUT_MS = 30_000;
 const SYNC_ASSET_REQUEST_TIMEOUT_MS = 15_000;
+const SYNC_ASSET_REQUEST_LIFETIME_MS = 5 * 60_000;
 const MAX_INCOMING_ASSET_TRANSFERS = 8;
 const MAX_BACKGROUND_CONCURRENCY = 2;
 const MAX_CACHED_SYNC_BLOBS = 128;
@@ -73,6 +75,7 @@ type LocalAssetPayload = {
 type OutgoingChunkTransfer = {
   transferId: string;
   peerDeviceId: string;
+  assetKey: string;
   totalChunks: number;
   highestAcked: number;
   aborted: boolean;
@@ -92,11 +95,13 @@ type IncomingChunkTransfer = {
   fileName?: string;
   chunks: Array<Uint8Array | undefined>;
   receivedCount: number;
+  lastProgress: number;
   timer?: ReturnType<typeof setTimeout>;
 };
 
 type RequestWaiter = {
   resolve: (found: boolean) => void;
+  progress: () => void;
   timer: ReturnType<typeof setTimeout>;
 };
 
@@ -172,6 +177,7 @@ export const createMediaSyncCoordinator = (
   ctx: DispositiviSyncContext,
 ): MediaSyncCoordinatorHandle => {
   const availability = createAssetAvailability(ctx);
+  const reserveFrame = createAssetFramePacing();
   const checking = new Set<string>();
   const announcedAssets = new Set<string>();
   const inFlightAnnounces = new Set<string>();
@@ -374,6 +380,17 @@ export const createMediaSyncCoordinator = (
     });
   };
 
+  const isStreaming = (peerDeviceId: string, assetKey: string) => {
+    for (const transfer of outgoingTransfers.values()) {
+      if (
+        transfer.peerDeviceId === peerDeviceId &&
+        transfer.assetKey === assetKey
+      )
+        return true;
+    }
+    return false;
+  };
+
   const streamAssetChunksToPeer = async (
     peerDeviceId: string,
     assetKind: SyncedAssetKind,
@@ -382,14 +399,16 @@ export const createMediaSyncCoordinator = (
     payload: LocalAssetPayload,
   ): Promise<boolean> => {
     if (!getPeerSyncKey(peerDeviceId)) return false;
+    const assetKey = makeAssetKey(assetKind, scopeId, assetId);
+    if (isStreaming(peerDeviceId, assetKey)) return false;
     const totalBytes = payload.bytes.byteLength;
     if (totalBytes < 1) return false;
     const totalChunks = Math.ceil(totalBytes / SYNC_ASSET_CHUNK_BYTES);
-    const sha256 = await computeSha256Base64Url(payload.bytes);
     const transferId = crypto.randomUUID();
     const transfer: OutgoingChunkTransfer = {
       transferId,
       peerDeviceId,
+      assetKey,
       totalChunks,
       highestAcked: -1,
       aborted: false,
@@ -397,6 +416,9 @@ export const createMediaSyncCoordinator = (
     outgoingTransfers.set(transferId, transfer);
 
     try {
+      const sha256 = await computeSha256Base64Url(payload.bytes);
+      await reserveFrame();
+      if (transfer.aborted) return false;
       const metaSent = await sendEncryptedEnvelope(ctx, peerDeviceId, {
         kind: 'sync.asset_meta',
         transferId,
@@ -420,6 +442,8 @@ export const createMediaSyncCoordinator = (
           const ok = await waitForAckProgress(transfer, minRequiredAck);
           if (!ok) return false;
         }
+        await reserveFrame();
+        if (transfer.aborted) return false;
         const start = index * SYNC_ASSET_CHUNK_BYTES;
         const end = Math.min(totalBytes, start + SYNC_ASSET_CHUNK_BYTES);
         const chunkBytes = payload.bytes.subarray(start, end);
@@ -565,13 +589,28 @@ export const createMediaSyncCoordinator = (
       if (onlineReadyPeers.length === 0) return false;
 
       const waitPromise = new Promise<boolean>(resolve => {
-        const timer = setTimeout(() => {
+        const deadline = performance.now() + SYNC_ASSET_REQUEST_LIFETIME_MS;
+        let lastProgress = performance.now();
+        const onTimeout = () => {
+          const remaining =
+            Math.min(deadline, lastProgress + SYNC_ASSET_REQUEST_TIMEOUT_MS) -
+            performance.now();
+          if (remaining > 0) {
+            waiter.timer = setTimeout(onTimeout, remaining);
+            return;
+          }
           const set = requestWaiters.get(key);
           set?.delete(waiter);
           if (set && set.size === 0) requestWaiters.delete(key);
           resolve(false);
-        }, SYNC_ASSET_REQUEST_TIMEOUT_MS);
-        const waiter: RequestWaiter = { resolve, timer };
+        };
+        const waiter: RequestWaiter = {
+          resolve,
+          timer: setTimeout(onTimeout, SYNC_ASSET_REQUEST_TIMEOUT_MS),
+          progress: () => {
+            lastProgress = performance.now();
+          },
+        };
         let set = requestWaiters.get(key);
         if (!set) {
           set = new Set();
@@ -579,6 +618,21 @@ export const createMediaSyncCoordinator = (
         }
         set.add(waiter);
       });
+
+      // The sender may already be streaming the announcement while the
+      // receiving device opens the newly synchronized message.
+      for (const transfer of incomingTransfers.values()) {
+        if (
+          makeAssetKey(
+            transfer.assetKind,
+            transfer.scopeId,
+            transfer.assetId,
+          ) === key &&
+          performance.now() - transfer.lastProgress <
+            SYNC_ASSET_REQUEST_TIMEOUT_MS
+        )
+          return waitPromise;
+      }
 
       let sentAny = false;
       for (const peer of onlineReadyPeers) {
@@ -794,6 +848,12 @@ export const createMediaSyncCoordinator = (
   ): Promise<void> => {
     const identity = ctx.ports.getIdentity();
     if (!identity || !getPeerSyncKey(fromDeviceId)) return;
+    const key = makeAssetKey(
+      envelope.assetKind,
+      envelope.scopeId,
+      envelope.assetId,
+    );
+    if (isStreaming(fromDeviceId, key)) return;
     const payload = await loadLocalAssetPayload(
       identity,
       envelope.assetKind,
@@ -802,11 +862,6 @@ export const createMediaSyncCoordinator = (
     );
     if (!payload) return;
 
-    const key = makeAssetKey(
-      envelope.assetKind,
-      envelope.scopeId,
-      envelope.assetId,
-    );
     const uploaded = await tryUploadOrReuseSyncBlob(key, payload.bytes);
     if (uploaded) {
       const sent = await sendEncryptedEnvelope(ctx, fromDeviceId, {
@@ -909,6 +964,7 @@ export const createMediaSyncCoordinator = (
           fileName: envelope.fileName,
           chunks: new Array<Uint8Array | undefined>(envelope.totalChunks),
           receivedCount: 0,
+          lastProgress: performance.now(),
         };
         incomingTransfers.set(envelope.transferId, transfer);
         touchIncomingTransfer(transfer);
@@ -933,9 +989,18 @@ export const createMediaSyncCoordinator = (
         if (transfer.chunks[envelope.index] === undefined) {
           transfer.chunks[envelope.index] = chunkBytes;
           transfer.receivedCount += 1;
+          transfer.lastProgress = performance.now();
+          touchIncomingTransfer(transfer);
+          const key = makeAssetKey(
+            transfer.assetKind,
+            transfer.scopeId,
+            transfer.assetId,
+          );
+          requestWaiters.get(key)?.forEach(waiter => waiter.progress());
         }
-        touchIncomingTransfer(transfer);
 
+        await reserveFrame();
+        if (incomingTransfers.get(transfer.transferId) !== transfer) return;
         await sendEncryptedEnvelope(ctx, fromDeviceId, {
           kind: 'sync.asset_ack',
           transferId: transfer.transferId,

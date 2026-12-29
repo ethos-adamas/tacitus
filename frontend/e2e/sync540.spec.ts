@@ -882,3 +882,97 @@ test('11c · la foto di un contatto sopravvive alla chiusura del browser e al ri
     await rm(dir, { recursive: true, force: true });
   }
 });
+
+test('4 · un video salvato interrotto si recupera al rientro del dispositivo di origine', async ({
+  browser,
+  page,
+}) => {
+  test.setTimeout(150_000);
+  // Given
+  await register(page, alice);
+  const other = await pairDevice(browser, page);
+  await openSaved(page);
+  await openSaved(other);
+  const originalContext = page.context();
+  const item = other
+    .getByRole('article')
+    .filter({ hasText: 'Viaggio in treno' });
+  const play = item.getByRole('button', { name: /Riproduci video/ });
+  const retry = item.getByRole('button', { name: /riprova|scarica|recupera/i });
+
+  // Produce un breve filmato e aggiunge 24 MiB di padding WebM (elemento EBML Void).
+  // La ricezione resta in corso abbastanza a lungo da poter chiudere il primo dispositivo.
+  const clip = await page.evaluate(async () => {
+    const canvas = document.createElement('canvas');
+    canvas.width = 224;
+    canvas.height = 144;
+    const paint = canvas.getContext('2d')!;
+    const stream = canvas.captureStream(12);
+    const recorder = new MediaRecorder(stream, {
+      mimeType: 'video/webm;codecs=vp8',
+    });
+    const chunks: Blob[] = [];
+    recorder.ondataavailable = ({ data }) => chunks.push(data);
+    const finished = new Promise<void>(resolve => {
+      recorder.onstop = () => resolve();
+    });
+    recorder.start();
+    for (let i = 0; i < 12; i++) {
+      paint.fillStyle = `hsl(${i * 20}deg 90% 50%)`;
+      paint.fillRect(0, 0, canvas.width, canvas.height);
+      await new Promise(resolve => setTimeout(resolve, 90));
+    }
+    recorder.stop();
+    await finished;
+    stream.getTracks().forEach(track => track.stop());
+    return Array.from(new Uint8Array(await new Blob(chunks).arrayBuffer()));
+  });
+  const video = Buffer.concat([
+    Buffer.from(clip),
+    Buffer.from([0xec, 0x11, 0x80, 0, 0]),
+    Buffer.alloc(24 * 1024 * 1024),
+  ]);
+
+  // When
+  await page.getByLabel('Scegli video', { exact: true }).setInputFiles({
+    name: 'viaggio.webm',
+    mimeType: 'video/webm',
+    buffer: video,
+  });
+  await page
+    .getByRole('textbox', { name: 'Didascalia' })
+    .fill('Viaggio in treno');
+  await page.getByRole('button', { name: 'Salva', exact: true }).click();
+  await expect(item).toContainText(/Sincronizzazione…/, { timeout: 10_000 });
+  await page.close();
+  await expect(item).not.toContainText(/Sincronizzazione…/, {
+    timeout: 35_000,
+  });
+  await expect(retry).toBeVisible();
+  const back = await originalContext.newPage();
+  await back.goto('/');
+  await expect(
+    back.getByRole('button', {
+      name: `Messaggi salvati (${alice})`,
+      exact: true,
+    }),
+  ).toBeVisible({ timeout: 15_000 });
+  await openSaved(back);
+  await expect(
+    back.getByRole('button', { name: /Riproduci video/ }),
+  ).toBeVisible();
+
+  // Then
+  await expect(play.or(retry).first()).toBeVisible({ timeout: 25_000 });
+  if (!(await play.isVisible())) await retry.first().click();
+  // A 24 MiB la sincronizzazione può richiedere più di 40 secondi.
+  await expect(play).toBeVisible({ timeout: 75_000 });
+  await play.click();
+  await expect
+    .poll(() =>
+      item
+        .getByLabel('Video', { exact: true })
+        .evaluate((video: HTMLVideoElement) => video.currentTime),
+    )
+    .toBeGreaterThan(0.1);
+});
