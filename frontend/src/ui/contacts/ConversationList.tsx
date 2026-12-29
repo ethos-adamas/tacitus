@@ -532,12 +532,7 @@ const PinnedChatItem = memo(
         onItemKeyDown(chiave, event),
       [chiave, onItemKeyDown],
     );
-    const privacy = useSelector(state => state.preferenzeChat.ultraPrivacy);
-    const displayLabel = privacy
-      ? ''
-      : voce.tipo === 'gruppo'
-        ? voce.nome
-        : voce.nickname;
+    const displayLabel = voce.tipo === 'gruppo' ? voce.nome : voce.nickname;
 
     return (
       <div
@@ -728,7 +723,6 @@ const ContactRequestRow = memo(
 
 const ConversationList = () => {
   const dispatch = useDispatch();
-  const privacy = useSelector(state => state.preferenzeChat.ultraPrivacy);
   const selecting = useSelector(
     state => state.navigazione.selezioneChat !== undefined,
   );
@@ -1257,11 +1251,7 @@ const ConversationList = () => {
           )}
           {archiviate.length > 0 && (
             <ArchivedChatsRow
-              riepilogo={
-                privacy
-                  ? { ...riepilogoArchivio, anteprimaNomi: [] }
-                  : riepilogoArchivio
-              }
+              riepilogo={riepilogoArchivio}
               archivioRidotto={archivioRidotto}
               isMobile={isMobile}
               mobileRevealed={archiveMobileRevealed}
@@ -1392,11 +1382,7 @@ const ConversationList = () => {
         {announcement}
       </div>
       <ChatContextMenu
-        target={
-          privacy && contextMenuTarget
-            ? { ...contextMenuTarget, label: 'chat' }
-            : contextMenuTarget
-        }
+        target={contextMenuTarget}
         onTogglePin={alternaFissaChat}
         onToggleArchive={alternaArchiviaChat}
         onReorder={riordinaChatFissate}

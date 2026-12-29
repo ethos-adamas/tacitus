@@ -25,7 +25,7 @@ import { UltraPrivacy } from '../UltraPrivacy';
 const bob = parseTacitusId('2G2DX-6P175-0PJ6E-Q37T0-Q94YJC');
 afterEach(cleanup);
 
-it('nasconde nome e anteprima, rivela un elemento per volta e ricopre al cambio finestra e al blocco', async () => {
+it('lascia visibili i contatti, rivela una bolla per volta e la ricopre al cambio finestra e al blocco', async () => {
   // Given
   const store = createTestStore();
   store.dispatch(
@@ -48,10 +48,16 @@ it('nasconde nome e anteprima, rivela un elemento per volta e ricopre al cambio 
     <Provider store={store}>
       <UltraPrivacy />
       <ConversationList />
-      <article data-private>
-        <button onClick={open}>Messaggio A</button>
-      </article>
-      <article data-private>Messaggio B</article>
+      <div className="messages">
+        <article className="message incoming" data-message-id="a" data-private>
+          <div className="message-content">
+            <button onClick={open}>Messaggio A</button>
+          </div>
+        </article>
+        <article className="message outgoing" data-message-id="b" data-private>
+          <div className="message-content">Messaggio B</div>
+        </article>
+      </div>
     </Provider>,
   );
   const contact = screen.getByRole('button', { name: /Bob/ });
@@ -63,19 +69,16 @@ it('nasconde nome e anteprima, rivela un elemento per volta e ricopre al cambio 
   act(() => {
     store.dispatch(ultraPrivacyImpostata(true));
   });
-  expect(contact.title).toBe('');
-  expect(screen.queryByRole('button', { name: /Bob/ })).toBeNull();
-  expect(first.tabIndex).toBe(0);
-  fireEvent.pointerOver(contact, { pointerType: 'mouse' });
   expect(contact.title).toContain('Bob');
-  expect(first.hasAttribute('data-revealed')).toBe(false);
-  fireEvent.pointerOut(contact, { pointerType: 'mouse' });
-  expect(contact.title).toBe('');
+  expect(screen.getByRole('button', { name: /Bob/ })).toBe(contact);
+  expect(screen.getByText('Testo riservato')).toBeDefined();
   fireEvent.click(contact);
-  expect(contact.title).toContain('Bob');
-  expect(store.getState().conversazioni.idConversazioneAttiva).toBeUndefined();
+  expect(store.getState().conversazioni.idConversazioneAttiva).toBe(bob);
+  expect(first.tabIndex).toBe(0);
+  fireEvent.pointerOver(first, { pointerType: 'mouse' });
+  expect(first.hasAttribute('data-revealed')).toBe(false);
   fireEvent.click(screen.getByText('Messaggio A'));
-  expect(contact.title).toBe('');
+  expect(contact.title).toContain('Bob');
   expect(open).not.toHaveBeenCalled();
   expect(first.hasAttribute('data-revealed')).toBe(true);
   fireEvent.click(screen.getByText('Messaggio A'));

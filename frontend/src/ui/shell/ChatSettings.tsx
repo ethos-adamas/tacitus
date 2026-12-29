@@ -25,8 +25,8 @@ export const ChatSettings = () => {
       />
       {ultraPrivacy && (
         <p id="ultra-privacy-help" className="settings-help">
-          Passa il puntatore, tocca o premi Invio per vedere un contatto o un
-          messaggio alla volta.
+          Nasconde il contenuto dei messaggi nella chat aperta. Tocca un
+          messaggio o premi Invio per leggerlo per 12 secondi.
         </p>
       )}
       <CheckboxField

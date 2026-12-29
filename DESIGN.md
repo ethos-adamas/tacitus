@@ -345,6 +345,10 @@ Local-only contact nicknames are edited inline inside Contact Settings (`.contac
 
 A pill holding photo, emoji and the auto-growing textarea (44–144px), with the 52px circular send beside it (44px on phones). Focus anywhere outlines the whole group. The placeholder never wraps.
 
+### Ultra Privacy
+
+Cover the content of each message in the open history with particles. Keep timestamps, delivery indicators, chat rows, headers and the composer visible. Reveal one message for up to 12 seconds on a click, tap or keyboard activation. The first gesture only reveals the content. Re-cover it on Escape or loss of focus. Keep particles static when the device requests reduced motion.
+
 ### Photos
 
 Album tiles are a two-column grid of 4:3 tiles with 14px corners; a single photo keeps its own aspect up to 320px. Inside Contact and Group settings, the Media gallery renders a three-column grid of distinct 1:1 square tiles inside a dedicated scroll container (`.chat-media-scroll`) so rows never compress or overlap, lazy-loading albums in batches and releasing them on close. The viewer is a full-screen lightbox showing only a counter, download and close. Ctrl+wheel or pinch zooms; the plain wheel, arrows and swipe browse every photo in the Conversazione.

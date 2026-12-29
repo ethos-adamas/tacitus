@@ -1,36 +1,172 @@
-/* Opaque tiles replace pixels completely. Keep the original box and hit area. */
-body[data-ultra-privacy] [data-private]:not([data-revealed]) {
-  color: transparent !important;
-  -webkit-text-fill-color: transparent !important;
-  text-shadow: none !important;
-  background:
-    conic-gradient(
-        from 90deg,
-        var(--hover) 25%,
-        transparent 0 50%,
-        var(--hover) 0 75%,
-        transparent 0
-      )
-      0 0 / 12px 12px,
-    var(--line) !important;
+.message-content {
+  display: contents;
+}
+
+body[data-ultra-privacy] {
+  --dust-size: 4px 4px;
+  --dust-0: radial-gradient(currentColor 0.6px, transparent 1px);
+  --dust-1: var(--dust-0);
+  --dust-2: var(--dust-0);
+  --dust-3: var(--dust-0);
+  --dust-4: var(--dust-0);
+  --dust-5: var(--dust-0);
+  --dust-6: var(--dust-0);
+  --dust-7: var(--dust-0);
+  --dust-8: var(--dust-0);
+  --dust-9: var(--dust-0);
+}
+
+/* The body flag affects only timeline rows. Keep timestamps, delivery status,
+   selection controls and the existing bubble surface outside the mask. */
+body[data-ultra-privacy]
+  .messages
+  .message[data-message-id]:not([data-revealed]) {
   cursor: pointer;
-  transition: none !important;
+}
+
+body[data-ultra-privacy]
+  .messages
+  .message:not([data-revealed])
+  .message-content {
   -webkit-user-select: none;
   user-select: none;
+  pointer-events: none;
 }
 
-body[data-ultra-privacy] [data-private]:not([data-revealed]) *,
-body[data-ultra-privacy] [data-private]:not([data-revealed])::before,
-body[data-ultra-privacy] [data-private]:not([data-revealed])::after {
+body[data-ultra-privacy] .messages .message:not([data-revealed]) .message-ink,
+body[data-ultra-privacy] .messages .message:not([data-revealed]) .message-ink *,
+body[data-ultra-privacy]
+  .messages
+  .message:not([data-revealed])
+  .message-content
+  > :not(p),
+body[data-ultra-privacy]
+  .messages
+  .message:not([data-revealed])
+  .message-content
+  > :not(p)
+  * {
   visibility: hidden !important;
   pointer-events: none !important;
+  transition: none !important;
 }
 
-body[data-ultra-privacy] [data-private-edit]:not(:focus),
-body[data-privacy-background] [data-private-edit] {
-  color: transparent !important;
-  -webkit-text-fill-color: transparent !important;
-  text-shadow: none !important;
-  background: var(--line) !important;
-  transition: none !important;
+body[data-ultra-privacy]
+  .messages
+  .message:not([data-revealed])
+  .message-content
+  > :not(p, .saved-source-avatar) {
+  position: relative;
+}
+
+body[data-ultra-privacy]
+  .messages
+  .message:not([data-revealed])
+  .message-content
+  > :not(p)::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  visibility: visible;
+  border-radius: inherit;
+}
+
+body[data-ultra-privacy] .messages .message:not([data-revealed]) .message-text,
+body[data-ultra-privacy]
+  .messages
+  .message:not([data-revealed])
+  .message-content
+  > :not(p)::after {
+  background-image: var(--dust-0);
+  background-size: var(--dust-size);
+  background-position: var(--dust-offset, 0 0);
+}
+
+body[data-ultra-privacy] .messages .message:not([data-revealed]) .message-ink {
+  opacity: 0;
+}
+
+.messages .message[data-in-view]:nth-child(2n) {
+  --dust-delay: -240ms;
+  --dust-offset: 107px 13px;
+}
+.messages .message[data-in-view]:nth-child(3n) {
+  --dust-delay: -560ms;
+  --dust-offset: 231px 23px;
+}
+.messages .message[data-in-view]:nth-child(5n) {
+  --dust-delay: -400ms;
+  --dust-offset: 349px 37px;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  body[data-dust-ready]
+    .messages
+    .message[data-in-view]:not([data-revealed])
+    .message-text,
+  body[data-dust-ready]
+    .messages
+    .message[data-in-view]:not([data-revealed])
+    .message-content
+    > :not(p)::after {
+    animation: message-dust 800ms step-end infinite;
+    animation-delay: var(--dust-delay, 0ms);
+  }
+
+  /* Fade the real, opaque bubble surface over the dust, line by line.
+     Removing data-revealed covers the text immediately, including on blur. */
+  .messages .message[data-revealed] .message-text {
+    background-image: var(--dust-0);
+    background-position: var(--dust-offset, 0 0);
+  }
+  .messages .message[data-revealed] .message-ink {
+    background: var(--incoming);
+    transition: opacity 200ms ease-out;
+  }
+  .messages .message.outgoing[data-revealed] .message-ink {
+    background: var(--outgoing);
+  }
+  .messages .message[data-revealed] .message-content > :not(p) {
+    animation: message-reveal 200ms ease-out;
+  }
+}
+
+@keyframes message-reveal {
+  from {
+    opacity: 0;
+  }
+}
+
+@keyframes message-dust {
+  0%,
+  100% {
+    background-image: var(--dust-0);
+  }
+  10% {
+    background-image: var(--dust-1);
+  }
+  20% {
+    background-image: var(--dust-2);
+  }
+  30% {
+    background-image: var(--dust-3);
+  }
+  40% {
+    background-image: var(--dust-4);
+  }
+  50% {
+    background-image: var(--dust-5);
+  }
+  60% {
+    background-image: var(--dust-6);
+  }
+  70% {
+    background-image: var(--dust-7);
+  }
+  80% {
+    background-image: var(--dust-8);
+  }
+  90% {
+    background-image: var(--dust-9);
+  }
 }

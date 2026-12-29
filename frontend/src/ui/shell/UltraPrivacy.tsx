@@ -1,161 +1,151 @@
 import { useLayoutEffect } from 'react';
 import { useSelector } from '../../application/store/hooks';
+import { installMessageDust } from './messageDust';
 
-const selector = '[data-private]';
+const messageSelector = '.messages .message[data-message-id]';
 const revealLabel = 'Contenuto nascosto. Premi Invio per mostrarlo.';
-const privateItem = (target: EventTarget | null) =>
-  target instanceof Element ? target.closest<HTMLElement>(selector) : null;
+const revealDuration = 12_000;
 
-// One document listener per gesture, including dialogs rendered through portals.
-// Only the currently revealed node is held strongly, never the message history.
-const protectContent = () => {
+const protectMessages = () => {
   let revealed: HTMLElement | null = null;
   let timeout: number | undefined;
-  const labels = new WeakMap<
-    HTMLElement,
-    { title: string | null; label: string | null }
-  >();
-  const madeFocusable = new WeakSet<HTMLElement>();
-  const mask = (item: HTMLElement) => {
-    if (item === revealed) return;
-    if (
-      item.tabIndex < 0 &&
-      !item.hasAttribute('tabindex') &&
-      item.getAttribute('aria-hidden') !== 'true'
-    ) {
-      madeFocusable.add(item);
-      item.tabIndex = 0;
-    }
-    const label = item.getAttribute('aria-label');
-    const original = labels.get(item);
-    labels.set(item, {
-      title: item.getAttribute('title') ?? original?.title ?? null,
-      label: label === revealLabel ? (original?.label ?? null) : label,
+  const viewport =
+    typeof IntersectionObserver === 'undefined'
+      ? undefined
+      : new IntersectionObserver(entries => {
+          for (const entry of entries) {
+            entry.target.toggleAttribute('data-in-view', entry.isIntersecting);
+          }
+        });
+
+  const cover = (item: HTMLElement) => {
+    const content = item.querySelector<HTMLElement>('.message-content');
+    if (!content) return;
+    item.removeAttribute('data-revealed');
+    item.setAttribute('aria-label', revealLabel);
+    item.tabIndex = 0;
+    content.inert = true;
+    content.setAttribute('aria-hidden', 'true');
+    content.querySelectorAll('video').forEach(video => {
+      if (!video.paused) video.pause();
     });
-    item.removeAttribute('title');
-    if (label !== revealLabel) item.setAttribute('aria-label', revealLabel);
   };
-  const restore = (item: HTMLElement) => {
-    const original = labels.get(item);
-    if (!original) return;
-    if (original.title !== null) item.setAttribute('title', original.title);
-    if (original.label !== null)
-      item.setAttribute('aria-label', original.label);
-    else item.removeAttribute('aria-label');
-    labels.delete(item);
+
+  const uncover = (item: HTMLElement) => {
+    item.removeAttribute('aria-label');
+    const content = item.querySelector<HTMLElement>('.message-content');
+    if (!content) return;
+    content.inert = false;
+    content.removeAttribute('aria-hidden');
   };
+
   const hide = () => {
     window.clearTimeout(timeout);
-    if (!revealed) return;
-    const item = revealed;
+    if (revealed) cover(revealed);
     revealed = null;
-    item.removeAttribute('data-revealed');
-    mask(item);
   };
-  const blur = () => {
-    hide();
-    document.body.setAttribute('data-privacy-background', '');
-  };
-  const focus = () => document.body.removeAttribute('data-privacy-background');
-  const reveal = (item: HTMLElement) => {
+
+  const register = (item: HTMLElement) => {
     if (item === revealed) return;
-    hide();
-    revealed = item;
-    restore(item);
-    item.setAttribute('data-revealed', '');
+    cover(item);
+    if (viewport) viewport.observe(item);
+    else item.setAttribute('data-in-view', '');
   };
-  const hover = (event: PointerEvent) => {
-    if (event.pointerType !== 'mouse') return;
-    const item = privateItem(event.target);
-    if (item) reveal(item);
-  };
-  const leave = (event: PointerEvent | FocusEvent) => {
-    if ('pointerType' in event && event.pointerType !== 'mouse') return;
-    if (
-      revealed &&
-      privateItem(event.target) === revealed &&
-      privateItem(event.relatedTarget) !== revealed
-    )
-      hide();
-  };
+
   const guard = (event: Event) => {
-    const item = privateItem(event.target);
+    if (!(event.target instanceof Element)) return;
+    const item = event.target.closest<HTMLElement>(messageSelector);
     if (item === revealed) return;
     hide();
-    if (!item) return;
-    // Suppress long press, swipe and click on a covered action. Allow scrolling.
+    if (!item || event.target.closest('.message-selection')) return;
+
+    // A covered link, photo or reply must never receive the revealing gesture.
     event.stopPropagation();
     if (event.type === 'pointerdown') return;
     event.preventDefault();
-    reveal(item);
-    timeout = window.setTimeout(hide, 12_000);
+    if (event.type === 'contextmenu') return;
+    revealed = item;
+    uncover(item);
+    item.setAttribute('data-revealed', '');
+    timeout = window.setTimeout(hide, revealDuration);
   };
+
   const keyDown = (event: KeyboardEvent) => {
     if (event.key === 'Escape') hide();
-    else if (event.key === 'Enter' || event.key === ' ') {
-      if (privateItem(event.target)) guard(event);
+    else if (
+      (event.key === 'Enter' || event.key === ' ') &&
+      event.target instanceof Element &&
+      event.target.matches(messageSelector)
+    ) {
+      guard(event);
     }
   };
 
   document.body.setAttribute('data-ultra-privacy', '');
-  document.querySelectorAll<HTMLElement>(selector).forEach(mask);
+  document.querySelectorAll<HTMLElement>(messageSelector).forEach(register);
+
+  // Observe only mounted rows. Removed rows may already have lost their
+  // .messages ancestor when the window slides or a conversation closes.
   const observer = new MutationObserver(changes => {
     for (const change of changes) {
-      if (
-        change.type === 'attributes' &&
-        change.target instanceof HTMLElement &&
-        change.target.matches(selector)
-      )
-        mask(change.target);
+      if (change.type === 'attributes') {
+        if (change.target === revealed) hide();
+        continue;
+      }
+      change.removedNodes.forEach(node => {
+        if (!(node instanceof HTMLElement)) return;
+        if (revealed && node.contains(revealed)) hide();
+        if (!viewport) return;
+        if (node.matches('.message[data-message-id]')) viewport.unobserve(node);
+        node
+          .querySelectorAll('.message[data-message-id]')
+          .forEach(row => viewport.unobserve(row));
+      });
       change.addedNodes.forEach(node => {
         if (!(node instanceof HTMLElement)) return;
-        if (node.matches(selector)) mask(node);
-        node.querySelectorAll<HTMLElement>(selector).forEach(mask);
+        if (node.matches(messageSelector)) register(node);
+        node.querySelectorAll<HTMLElement>(messageSelector).forEach(register);
       });
     }
-    if (revealed && !revealed.isConnected) hide();
   });
   observer.observe(document.body, {
     subtree: true,
     childList: true,
-    attributeFilter: ['title', 'aria-label'],
+    attributeFilter: ['data-private', 'data-message-id'],
   });
-  document.addEventListener('pointerover', hover, true);
-  document.addEventListener('pointerout', leave, true);
-  document.addEventListener('focusout', leave, true);
   document.addEventListener('pointerdown', guard, true);
   document.addEventListener('click', guard, true);
   document.addEventListener('contextmenu', guard, true);
   document.addEventListener('keydown', keyDown, true);
   document.addEventListener('visibilitychange', hide);
-  window.addEventListener('blur', blur);
-  window.addEventListener('focus', focus);
+  window.addEventListener('blur', hide);
   window.addEventListener('pagehide', hide);
   return () => {
     observer.disconnect();
+    viewport?.disconnect();
     hide();
-    document.querySelectorAll<HTMLElement>(selector).forEach(item => {
-      restore(item);
-      if (madeFocusable.has(item)) item.removeAttribute('tabindex');
+    document.querySelectorAll<HTMLElement>(messageSelector).forEach(item => {
+      uncover(item);
+      item.removeAttribute('tabindex');
+      item.removeAttribute('data-in-view');
     });
     document.body.removeAttribute('data-ultra-privacy');
-    document.removeEventListener('pointerover', hover, true);
-    document.removeEventListener('pointerout', leave, true);
-    document.removeEventListener('focusout', leave, true);
     document.removeEventListener('pointerdown', guard, true);
     document.removeEventListener('click', guard, true);
     document.removeEventListener('contextmenu', guard, true);
     document.removeEventListener('keydown', keyDown, true);
     document.removeEventListener('visibilitychange', hide);
-    window.removeEventListener('blur', blur);
-    window.removeEventListener('focus', focus);
-    focus();
+    window.removeEventListener('blur', hide);
     window.removeEventListener('pagehide', hide);
   };
 };
 
 export const UltraPrivacy = () => {
   const enabled = useSelector(state => state.preferenzeChat.ultraPrivacy);
-  useLayoutEffect(() => (enabled ? protectContent() : undefined), [enabled]);
+  useLayoutEffect(() => (enabled ? protectMessages() : undefined), [enabled]);
+  useLayoutEffect(
+    () => (enabled ? installMessageDust() : undefined),
+    [enabled],
+  );
   return null;
 };

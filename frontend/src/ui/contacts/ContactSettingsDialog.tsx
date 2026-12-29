@@ -54,7 +54,6 @@ const ContactSettingsDefaultTrigger = forwardRef<
     tacitusId: TacitusId;
   }
 >(({ nickname, tacitusId, ...buttonProps }, ref) => {
-  const privacy = useSelector(state => state.preferenzeChat.ultraPrivacy);
   const displayName = useSelector(state => {
     const contatto = state.relazioni.contatti[tacitusId];
     return contatto ? nomeVisualizzatoContatto(contatto) : nickname;
@@ -66,7 +65,7 @@ const ContactSettingsDefaultTrigger = forwardRef<
       variant="ghost"
       className="contact-settings-trigger icon-button"
       aria-label="Impostazioni del contatto"
-      title={privacy ? 'Opzioni contatto' : `Opzioni di ${displayName}`}
+      title={`Opzioni di ${displayName}`}
       {...buttonProps}>
       <Ellipsis size={22} aria-hidden="true" />
     </Button>

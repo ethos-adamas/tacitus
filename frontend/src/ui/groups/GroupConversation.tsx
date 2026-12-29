@@ -283,7 +283,6 @@ const GroupConversationContent = ({
   ready,
 }: GroupConversationContentProps) => {
   const connection = useSelector(state => state.connessioneRelay);
-  const privacy = useSelector(state => state.preferenzeChat.ultraPrivacy);
   const theme = useSelector(state => state.tema.effettivo);
   const contatti = useSelector(state => state.relazioni.contatti);
   const ownId = useSelector(state =>
@@ -660,7 +659,7 @@ const GroupConversationContent = ({
           className="contact-settings-trigger icon-button"
           onClick={timeline.openSettings}
           aria-label="Impostazioni del gruppo"
-          title={privacy ? 'Opzioni chat' : `Opzioni di ${group.nome}`}>
+          title={`Opzioni di ${group.nome}`}>
           <Ellipsis size={22} aria-hidden="true" />
         </Button>
       }

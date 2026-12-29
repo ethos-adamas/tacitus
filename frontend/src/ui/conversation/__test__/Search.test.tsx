@@ -153,7 +153,7 @@ describe('Ricerca globale e ricerca in-chat', () => {
     vi.restoreAllMocks();
   });
 
-  it('protegge le bolle reali, il titolo e i risultati aggiunti dopo aver attivato Ultra Privacy', async () => {
+  it('Ultra Privacy protegge le bolle ma lascia leggibili titolo e risultati di ricerca', async () => {
     // Given
     const { store, container } = setupAppWithChats();
     act(() => {
@@ -163,8 +163,15 @@ describe('Ricerca globale e ricerca in-chat', () => {
     const first = container.querySelector('[data-message-id="bob-1"]')!;
     const second = container.querySelector('[data-message-id="bob-2"]')!;
     expect(
-      container.querySelector('.conversation-heading[data-private]'),
-    ).not.toBeNull();
+      container.querySelector('.conversation-heading')?.textContent,
+    ).toContain('bob');
+    expect(
+      container
+        .querySelector('.conversation-heading')
+        ?.getAttribute('aria-label'),
+    ).not.toBe('Contenuto nascosto');
+    fireEvent.pointerOver(first, { pointerType: 'mouse' });
+    expect(first.hasAttribute('data-revealed')).toBe(false);
     fireEvent.click(first);
     expect(first.hasAttribute('data-revealed')).toBe(true);
     fireEvent.click(second);
@@ -177,16 +184,19 @@ describe('Ricerca globale e ricerca in-chat', () => {
     });
     fireEvent.change(search, { target: { value: 'architettra' } });
     await Promise.resolve();
-    const result = container.querySelector('.global-search-hit')!;
-    expect(result.getAttribute('aria-label')).toContain('Contenuto nascosto');
+    const result = screen.getByRole('button', {
+      name: /Olivetti.*architettura/i,
+    });
     fireEvent.click(result);
 
     // Then
-    expect(second.hasAttribute('data-revealed')).toBe(false);
-    expect(result.hasAttribute('data-revealed')).toBe(true);
-    expect(store.getState().gruppi.idGruppoAttivo).toBeUndefined();
-    fireEvent.keyDown(result, { key: 'Escape' });
-    expect(result.hasAttribute('data-revealed')).toBe(false);
+    expect(store.getState().gruppi.idGruppoAttivo).toBe(groupId);
+    const target = container.querySelector('[data-message-id="grp-1"]')!;
+    expect(target.hasAttribute('data-revealed')).toBe(false);
+    fireEvent.click(target);
+    expect(target.hasAttribute('data-revealed')).toBe(true);
+    fireEvent.keyDown(target, { key: 'Escape' });
+    expect(target.hasAttribute('data-revealed')).toBe(false);
   });
 
   it('cerca globalmente su chat 1-a-1 e gruppi (anche con Ctrl+K espandendo la sidebar) e apre il messaggio selezionato', () => {

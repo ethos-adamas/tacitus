@@ -170,7 +170,6 @@ const ConversationContent = ({
   relationship,
 }: ConversationContentProps) => {
   const connection = useSelector(state => state.connessioneRelay);
-  const privacy = useSelector(state => state.preferenzeChat.ultraPrivacy);
   const theme = useSelector(state => state.tema.effettivo);
   const ownId = useSelector(state =>
     state.identitaLocale.stato === 'pronta'
@@ -482,7 +481,7 @@ const ConversationContent = ({
           className="contact-settings-trigger icon-button"
           onClick={timeline.openSettings}
           aria-label="Impostazioni del contatto"
-          title={privacy ? 'Opzioni chat' : `Opzioni di ${displayName}`}>
+          title={`Opzioni di ${displayName}`}>
           <Ellipsis size={22} aria-hidden="true" />
         </Button>
       }

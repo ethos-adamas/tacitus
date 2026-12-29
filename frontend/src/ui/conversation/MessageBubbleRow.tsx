@@ -24,6 +24,15 @@ const loadVoiceAudioBytes = (
 ): Promise<Uint8Array> =>
   loadAndDecryptVoiceMessage(leggiIdentitaLocale(), vocale, { scopeId });
 
+// Inline spans follow each line's actual width while keeping the bubble intact.
+const MessageText = ({ children }: { children: ReactNode }) => (
+  <p>
+    <span className="message-text">
+      <span className="message-ink">{children}</span>
+    </span>
+  </p>
+);
+
 export type MessageBubbleRowProps = {
   message: Messaggio | MessaggioGruppo;
   scopeId: TacitusId | GroupId;
@@ -88,7 +97,7 @@ export const MessageBubbleRow = memo(
           </div>
         )}
         <article
-          data-private
+          data-private={scopeId}
           data-message-id={message.id}
           className={`message ${selected ? 'message-selected ' : ''}${message.direzione === 'ricevuto' ? 'incoming' : 'outgoing'}${highlighted ? ' message-highlighted' : ''}`}
           onContextMenu={handlers.onContextMenu}
@@ -107,92 +116,94 @@ export const MessageBubbleRow = memo(
               {selected ? <CheckCircle2 size={20} /> : <Circle size={20} />}
             </button>
           )}
-          {senderName !== undefined && (
-            <span
-              className="group-message-sender"
-              data-field={senderField}
-              title={
-                senderOriginalNickname
-                  ? `${senderName} (originale: ${senderOriginalNickname})`
-                  : undefined
-              }>
-              <span className="group-message-sender-name">{senderName}</span>
-              {senderOriginalNickname && (
-                <PenLine
-                  size={11}
-                  className="contact-renamed-icon"
-                  aria-hidden="true"
+          <div className="message-content">
+            {senderName !== undefined && (
+              <span
+                className="group-message-sender"
+                data-field={senderField}
+                title={
+                  senderOriginalNickname
+                    ? `${senderName} (originale: ${senderOriginalNickname})`
+                    : undefined
+                }>
+                <span className="group-message-sender-name">{senderName}</span>
+                {senderOriginalNickname && (
+                  <PenLine
+                    size={11}
+                    className="contact-renamed-icon"
+                    aria-hidden="true"
+                  />
+                )}
+              </span>
+            )}
+            {message.rispostaA && (
+              <ReplyQuote
+                replyTo={message.rispostaA}
+                authorName={replyAuthor ?? defaultReplyAuthor}
+                onJump={handlers.onJumpToMessage}
+              />
+            )}
+            {message.sondaggio && 'mittenteId' in message ? (
+              <PollBubble
+                message={message}
+                groupId={scopeId as GroupId}
+                ownId={ownId}
+                disabled={reactionsDisabled}
+              />
+            ) : message.album ? (
+              <AlbumGallery
+                key={`${scopeId}-${message.album.id}`}
+                tacitusId={scopeId}
+                id={message.album.id}
+                onLoaded={handlers.onAlbumLoaded}
+                onOpen={handlers.onOpenPhoto}
+              />
+            ) : message.file ? (
+              <FileAttachmentCard scopeId={scopeId} file={message.file} />
+            ) : message.contattoCondiviso ? (
+              <SharedContactCard contatto={message.contattoCondiviso} />
+            ) : message.vocale ? (
+              <VoiceMessagePlayer
+                scopeId={scopeId}
+                messageId={message.id}
+                group={'mittenteId' in message}
+                unheard={
+                  message.direzione === 'ricevuto' && !message.vocaleAscoltato
+                }
+                vocale={message.vocale}
+                direction={message.direzione}
+                loadAudioBytes={loadVoiceAudioBytes}
+              />
+            ) : (
+              <MessageText>
+                <HighlightedText
+                  formatted
+                  text={message.testo}
+                  ranges={highlightRanges}
+                  mentionNicknames={mentionNicknames}
+                  selfNickname={selfNickname}
                 />
-              )}
-            </span>
-          )}
-          {message.rispostaA && (
-            <ReplyQuote
-              replyTo={message.rispostaA}
-              authorName={replyAuthor ?? defaultReplyAuthor}
-              onJump={handlers.onJumpToMessage}
-            />
-          )}
-          {message.sondaggio && 'mittenteId' in message ? (
-            <PollBubble
-              message={message}
-              groupId={scopeId as GroupId}
+              </MessageText>
+            )}
+            {(message.album || message.file) && message.testo && (
+              <MessageText>
+                <HighlightedText
+                  formatted
+                  text={message.testo}
+                  ranges={highlightRanges}
+                />
+              </MessageText>
+            )}
+            {note}
+            <MessageReactions
+              messageId={message.id}
+              reactions={message.reazioni}
               ownId={ownId}
               disabled={reactionsDisabled}
+              resolveAuthorName={resolveReactionAuthorName}
+              onToggle={handlers.onToggleReaction}
             />
-          ) : message.album ? (
-            <AlbumGallery
-              key={`${scopeId}-${message.album.id}`}
-              tacitusId={scopeId}
-              id={message.album.id}
-              onLoaded={handlers.onAlbumLoaded}
-              onOpen={handlers.onOpenPhoto}
-            />
-          ) : message.file ? (
-            <FileAttachmentCard scopeId={scopeId} file={message.file} />
-          ) : message.contattoCondiviso ? (
-            <SharedContactCard contatto={message.contattoCondiviso} />
-          ) : message.vocale ? (
-            <VoiceMessagePlayer
-              scopeId={scopeId}
-              messageId={message.id}
-              group={'mittenteId' in message}
-              unheard={
-                message.direzione === 'ricevuto' && !message.vocaleAscoltato
-              }
-              vocale={message.vocale}
-              direction={message.direzione}
-              loadAudioBytes={loadVoiceAudioBytes}
-            />
-          ) : (
-            <p>
-              <HighlightedText
-                formatted
-                text={message.testo}
-                ranges={highlightRanges}
-                mentionNicknames={mentionNicknames}
-                selfNickname={selfNickname}
-              />
-            </p>
-          )}
-          {(message.album || message.file) && message.testo && (
-            <p>
-              <HighlightedText
-                formatted
-                text={message.testo}
-                ranges={highlightRanges}
-              />
-            </p>
-          )}
-          {note}
-          <MessageReactions
-            messageId={message.id}
-            reactions={message.reazioni}
-            ownId={ownId}
-            disabled={reactionsDisabled}
-            resolveAuthorName={resolveReactionAuthorName}
-            onToggle={handlers.onToggleReaction}
-          />
+          </div>
           {(showTimestamp || pinned || message.modificatoIl !== undefined) && (
             <div className="message-meta">
               {message.modificatoIl !== undefined && <span>modificato</span>}

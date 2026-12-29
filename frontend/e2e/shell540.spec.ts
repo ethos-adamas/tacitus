@@ -145,3 +145,112 @@ test('Una pressione prolungata seleziona più chat senza aprirle', async ({
   await activate(first.contact, hasTouch);
   await expect(composer(page)).toBeVisible();
 });
+
+const preferences = async (page: Page, privacy: boolean) => {
+  await settingsButton(page).click();
+  await page
+    .getByRole('checkbox', { name: 'Anteprima ultimo messaggio' })
+    .check();
+  await page
+    .getByRole('checkbox', { name: 'Ultra Privacy' })
+    .setChecked(privacy);
+  await page.keyboard.press('Escape');
+};
+
+const send = async (page: Page, text: string) => {
+  await composer(page).fill(text);
+  await page.getByRole('button', { name: 'Invia', exact: true }).click();
+  await expect(composer(page)).toHaveValue('');
+};
+
+test('Ultra Privacy lascia leggibili identità, contatti, anteprime, titolo e bozza', async ({
+  page,
+  browser,
+  hasTouch,
+}) => {
+  // Given
+  const self = await createIdentity(page);
+  const { name, contact, friend } = await addContact(page, browser);
+  await preferences(page, false);
+  await conversations(friend)
+    .getByRole('button', { name: new RegExp(self) })
+    .click();
+  const preview = 'La passeggiata di domani';
+  await send(friend, preview);
+  await expect(contact).toContainText(preview);
+  await page.mouse.move(0, 0);
+  const before = await contact.screenshot();
+
+  // When
+  await preferences(page, true);
+
+  // Then
+  await expect
+    .soft(page.getByRole('button', { name: new RegExp(self) }))
+    .toBeVisible({ timeout: 1000 });
+  await expect(contact).toBeVisible({ timeout: 1000 });
+  await expect(contact).toContainText(preview);
+  await expect
+    .poll(async () => before.equals(await contact.screenshot()))
+    .toBe(true);
+  await activate(contact, hasTouch);
+  await expect(page.getByRole('heading', { name })).toBeVisible();
+  await composer(page).fill('Mia bozza');
+  await composer(page).blur();
+  await expect(composer(page)).toHaveValue('Mia bozza');
+});
+
+test('Ultra Privacy copre soltanto il contenuto con pulviscolo animato e svela un messaggio alla volta', async ({
+  page,
+  browser,
+  hasTouch,
+}) => {
+  // Given
+  const self = await createIdentity(page);
+  const { contact, friend } = await addContact(page, browser);
+  await conversations(friend)
+    .getByRole('button', { name: new RegExp(self) })
+    .click();
+  const incoming = 'Pomeriggio al parco';
+  const outgoing = 'Ci vediamo al cancello';
+  await send(friend, incoming);
+  await activate(contact, hasTouch);
+  await send(page, outgoing);
+  const messages = page.getByRole('article');
+  const first = messages.first();
+  const last = messages.last();
+  await expect(messages).toHaveCount(2);
+  await expect(first.getByRole('paragraph')).toHaveText(incoming);
+  await expect(last.getByRole('paragraph')).toHaveText(outgoing);
+  if (hasTouch)
+    await page.getByRole('button', { name: 'Torna alle conversazioni' }).tap();
+
+  // When
+  await preferences(page, true);
+  if (hasTouch) await activate(contact, true);
+  await page.mouse.move(0, 0);
+
+  // Then
+  await expect(first.getByRole('paragraph')).toBeHidden();
+  await expect(last.getByRole('paragraph')).toBeHidden();
+  await expect(first.getByRole('time')).toBeVisible({ timeout: 1000 });
+  const frame = await first.screenshot({ animations: 'allow' });
+  await expect
+    .poll(
+      async () => frame.equals(await first.screenshot({ animations: 'allow' })),
+      { timeout: 1600 },
+    )
+    .toBe(false);
+  if (!hasTouch) {
+    await first.hover();
+    await page.waitForTimeout(500);
+    await expect(first.getByRole('paragraph')).toBeHidden();
+  }
+  await activate(first, hasTouch);
+  await page.mouse.move(0, 0);
+  await expect(first.getByRole('paragraph')).toHaveText(incoming);
+  await expect(last.getByRole('paragraph')).toBeHidden();
+  await activate(last, hasTouch);
+  await expect(last.getByRole('paragraph')).toHaveText(outgoing);
+  await expect(first.getByRole('paragraph')).toBeHidden();
+});

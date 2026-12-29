@@ -84,20 +84,20 @@ it('distingue contatti e gruppi omonimi anche dopo la ricerca e inoltra solo al 
   });
 });
 
-it('con Ultra Privacy il primo tocco rivela nome, tipo e ID senza inoltrare', () => {
+it('con Ultra Privacy il destinatario resta leggibile e il primo tocco inoltra una sola volta', () => {
   // Given
   const send = openForwardDialog(true);
-  expect(screen.queryByRole('button', { name: /Studio/ })).toBeNull();
+  const group = screen.getByRole('button', {
+    name: `Studio Gruppo ${groupId}`,
+  });
+  expect(
+    screen.getByRole('button', { name: `Studio Contatto ${first}` }),
+  ).toBeDefined();
+  expect(send).not.toHaveBeenCalled();
 
   // When
-  const group = screen.getByText(groupId).closest('button')!;
   fireEvent.click(group);
 
   // Then
-  expect(screen.getByRole('button', { name: `Studio Gruppo ${groupId}` })).toBe(
-    group,
-  );
-  expect(send).not.toHaveBeenCalled();
-  fireEvent.click(group);
   expect(send).toHaveBeenCalledExactlyOnceWith({ tipo: 'gruppo', id: groupId });
 });
