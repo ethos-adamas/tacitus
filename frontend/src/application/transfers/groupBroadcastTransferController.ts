@@ -312,6 +312,7 @@ export const createGroupBroadcastTransferController = <
       return Boolean(member && (!revoked || revoked.epoca < member.epoca));
     }
     if (!state.album?.preferenze?.abilitate) return false;
+    if (state.album.preferenze.contatti[fromId] === 'block') return false;
     if (state.relazioni?.blocchi?.[fromId]) return false;
     const member = gruppo.membri[fromId];
     const revoked = gruppo.revoche[fromId];

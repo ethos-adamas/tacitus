@@ -313,7 +313,7 @@ describe('trasferimentiFile', () => {
       events.push(`send:${frame.type}`);
     });
 
-    // When: offerta accettata e consegna dell'unico chunk
+    // When: il documento viene accettato automaticamente e arriva l'unico chunk
     await riceviFrameFileContatto(
       BOB_ID,
       JSON.stringify({
@@ -324,7 +324,8 @@ describe('trasferimentiFile', () => {
         size: payload.length,
       }),
     );
-    rispondiFileContatto(BOB_ID, true);
+    expect(events).toEqual(['send:file.answer']);
+    expect(store.getState().album.offerteFile[BOB_ID]).toBeUndefined();
     await riceviFrameFileContatto(
       BOB_ID,
       JSON.stringify({
@@ -821,11 +822,13 @@ describe('trasferimentiFile', () => {
       JSON.stringify({
         type: 'file.offer',
         id: incomingId,
-        name: 'spam.bin',
-        mimeType: 'application/octet-stream',
+        name: 'clip.mp4',
+        mimeType: 'video/mp4',
         size: 16,
       }),
     );
+    expect(store.getState().album.offerteFile[BOB_ID]?.name).toBe('clip.mp4');
+    expect(sentDirect).toEqual([]);
     rifiutaFileContatto(BOB_ID);
 
     // Then

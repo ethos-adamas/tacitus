@@ -1703,18 +1703,14 @@ test.describe('Tacitus 4.2.0 — E2E Release Verification (Desktop & Mobile)', (
         },
       ]);
 
-      const acceptFileBtn = bob.page.getByRole('button', {
-        name: 'Accetta file',
-      });
-      if (
-        await acceptFileBtn.isVisible({ timeout: 3_000 }).catch(() => false)
-      ) {
-        await acceptFileBtn.click();
-      }
+      // Il consenso appena dato per la foto copre anche il JPEG inviato come file.
       const bobFileCard = bob.page.locator('.file-attachment', {
         hasText: 'allegato-exif.jpg',
       });
       await expect(bobFileCard).toBeVisible({ timeout: 20_000 });
+      await expect(
+        bob.page.getByRole('button', { name: 'Accetta file' }),
+      ).toHaveCount(0);
 
       // Then: Downloaded file on Bob is a valid JPEG containing ZERO TACITUS_SECRET_GPS bytes
       const bobDownloadPromise = bob.page.waitForEvent('download');

@@ -1,8 +1,6 @@
 import {
-  MAX_FILE_BYTES,
   MAX_MESSAGE_LENGTH,
-  isValidFileMimeType,
-  isValidFileName,
+  parseAllegatoFile,
   type AllegatoFile,
 } from '../../domain/messaggi';
 import { MAX_IMAGE_BYTES, MAX_IMAGES, validAlbumId } from '../album/album';
@@ -49,20 +47,9 @@ export const parseAttachmentManifest = (value: unknown): AttachmentManifest => {
     return invalid();
   let details: AttachmentDetails;
   if (isRecord(file) && sizes === undefined) {
-    const { name, mimeType, size } = file;
-    if (
-      file.id !== id ||
-      typeof name !== 'string' ||
-      !isValidFileName(name) ||
-      typeof mimeType !== 'string' ||
-      !isValidFileMimeType(mimeType) ||
-      typeof size !== 'number' ||
-      !Number.isSafeInteger(size) ||
-      size < 1 ||
-      size > MAX_FILE_BYTES
-    )
-      return invalid();
-    details = { file: { id, name, mimeType, size } };
+    const parsed = parseAllegatoFile(file);
+    if (!parsed || parsed.id !== id) return invalid();
+    details = { file: parsed };
   } else if (
     file === undefined &&
     Array.isArray(sizes) &&

@@ -11,6 +11,8 @@ export const MAX_FILE_NAME_LENGTH = 160;
 export const MAX_FILE_MIME_LENGTH = 128;
 export const MAX_FILE_BYTES = 32 * 1024 * 1024;
 export const MAX_GROUP_FILE_BYTES = 10 * 1024 * 1024;
+export const MAX_STICKER_BYTES = 2 * 1024 * 1024;
+export const MAX_GIF_BYTES = 10 * 1024 * 1024;
 export const MAX_VOICE_BLOB_BYTES = 2 * 1024 * 1024;
 export const VOICE_BLOB_TTL_SECS = 7 * 24 * 60 * 60;
 export const MAX_VOICE_DURATION_MS = 300_000;
@@ -27,11 +29,75 @@ const VOICE_IV_12B_PATTERN = /^[A-Za-z0-9_-]{16}$/;
 const VOICE_SHA256_32B_PATTERN = /^[A-Za-z0-9_-]{43}$/;
 const SAFE_VOICE_MIME_PATTERN = /^[a-z0-9/+.;=_-]+$/i;
 
+export type FileKind = 'sticker' | 'gif' | 'video' | 'document';
+
 export type AllegatoFile = {
   id: string;
   name: string;
   mimeType: string;
   size: number;
+  kind?: FileKind;
+};
+
+const inlineVideoTypes = new Set([
+  'video/mp4',
+  'video/webm',
+  'video/quicktime',
+  'video/ogg',
+]);
+
+const validFileKind = (
+  kind: unknown,
+  mimeType: string,
+  size: number,
+): kind is FileKind => {
+  switch (kind) {
+    case 'sticker':
+      return (
+        (mimeType === 'image/png' || mimeType === 'image/webp') &&
+        size <= MAX_STICKER_BYTES
+      );
+    case 'gif':
+      return mimeType === 'image/gif' && size <= MAX_GIF_BYTES;
+    case 'video':
+      return inlineVideoTypes.has(mimeType);
+    case 'document':
+      return true;
+    default:
+      return false;
+  }
+};
+
+// 5.3 stored only the picker's name and MIME. An explicit document always
+// keeps its presentation, even when its name resembles an old sticker.
+export const fileKind = (file: Omit<AllegatoFile, 'id'>): FileKind => {
+  const { kind, mimeType, name, size } = file;
+  if (kind) return kind;
+  if (validFileKind('gif', mimeType, size)) return 'gif';
+  if (inlineVideoTypes.has(mimeType)) return 'video';
+  if (
+    validFileKind('sticker', mimeType, size) &&
+    /^adesivo-.+\.(png|webp)$/i.test(name) &&
+    name.toLowerCase().endsWith('.' + mimeType.slice(6))
+  )
+    return 'sticker';
+  return 'document';
+};
+
+// Approval follows the content, including photos and videos sent as files.
+// An album has no file metadata.
+export const requiresMediaConsent = (file?: AllegatoFile): boolean => {
+  if (!file) return true;
+  const kind = fileKind(file);
+  if (kind === 'sticker' || kind === 'gif') return false;
+  const mime = file.mimeType.toLowerCase();
+  return (
+    mime.startsWith('video/') ||
+    (mime.startsWith('image/') && mime !== 'image/gif') ||
+    /\.(?:jpe?g|jfif|png|webp|heic|heif|avif|bmp|tiff?|dng|mp4|mov|webm|ogv|avi|mkv|m4v|3gp|mpeg|mpg)$/i.test(
+      file.name,
+    )
+  );
 };
 
 export type ContattoCondiviso = {
@@ -226,12 +292,9 @@ const parseOptionalAlbum = (
   return { ok: true, value: { id, count } };
 };
 
-const parseOptionalFile = (
-  value: unknown,
-): { ok: true; value?: AllegatoFile } | { ok: false } => {
-  if (value === undefined) return { ok: true };
-  if (!isRecord(value)) return { ok: false };
-  const { id, name, mimeType, size } = value;
+export const parseAllegatoFile = (value: unknown): AllegatoFile | undefined => {
+  if (!isRecord(value)) return undefined;
+  const { id, name, mimeType, size, kind } = value;
   if (
     !isValidAttachmentId(id) ||
     typeof name !== 'string' ||
@@ -243,9 +306,11 @@ const parseOptionalFile = (
     size < 1 ||
     size > MAX_FILE_BYTES
   ) {
-    return { ok: false };
+    return undefined;
   }
-  return { ok: true, value: { id, name, mimeType, size } };
+  if (kind === undefined) return { id, name, mimeType, size };
+  if (!validFileKind(kind, mimeType, size)) return undefined;
+  return { id, name, mimeType, size, kind };
 };
 
 const parseOptionalSharedContact = (
@@ -426,7 +491,7 @@ export const parseMessaggio = (value: unknown): Messaggio | undefined => {
     return undefined;
   }
   const album = parseOptionalAlbum(value.album);
-  const file = parseOptionalFile(value.file);
+  const file = parseAllegatoFile(value.file);
   const contattoCondiviso = parseOptionalSharedContact(value.contattoCondiviso);
   const vocale = parseOptionalVoice(value.vocale);
   const rispostaA = parseOptionalReply(value.rispostaA);
@@ -449,7 +514,7 @@ export const parseMessaggio = (value: unknown): Messaggio | undefined => {
   }
   if (
     !album.ok ||
-    !file.ok ||
+    (value.file !== undefined && !file) ||
     !contattoCondiviso.ok ||
     !vocale.ok ||
     !rispostaA.ok ||
@@ -464,7 +529,7 @@ export const parseMessaggio = (value: unknown): Messaggio | undefined => {
     creatoIl,
     ...(modificatoIl !== undefined ? { modificatoIl } : {}),
     ...(album.value ? { album: album.value } : {}),
-    ...(file.value ? { file: file.value } : {}),
+    ...(file ? { file } : {}),
     ...(contattoCondiviso.value
       ? { contattoCondiviso: contattoCondiviso.value }
       : {}),
@@ -562,6 +627,7 @@ export const unisciMessaggiCronologici = <
       !incoming.modificatoIl &&
       !incoming.sondaggio &&
       !incoming.organizzazione &&
+      !incoming.file?.kind &&
       (incoming.creatoIl > last.creatoIl ||
         (incoming.creatoIl === last.creatoIl &&
           incoming.id.localeCompare(last.id) > 0))
@@ -616,6 +682,17 @@ export const unisciMessaggiCronologici = <
         piuRecente(item.organizzazione, existing.organizzazione)
       ) {
         updated = { ...updated, organizzazione: item.organizzazione };
+      }
+      if (
+        item.file?.kind &&
+        existing.file &&
+        !existing.file.kind &&
+        existing.file.id === item.file.id &&
+        existing.file.name === item.file.name &&
+        existing.file.mimeType === item.file.mimeType &&
+        existing.file.size === item.file.size
+      ) {
+        updated = { ...updated, file: item.file };
       }
       byId.set(item.id, updated);
     }

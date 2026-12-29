@@ -1429,11 +1429,16 @@ test.describe('Tacitus 5.0.0 — Full Stack E2E Verification (#30, #31, #32, #33
         }),
       ).toBeVisible({ timeout: 15_000 });
 
-      // When: Alice initiates a file transfer (remains active awaiting Bob's consent)
+      // When: a photo sent as a document still waits for Bob's consent.
+      const photo = await alice.page.evaluate(() => {
+        const canvas = document.createElement('canvas');
+        canvas.width = canvas.height = 8;
+        return canvas.toDataURL('image/png').split(',')[1];
+      });
       await alice.page.getByLabel('Scegli file').setInputFiles({
-        name: 'report-5.0.txt',
-        mimeType: 'text/plain',
-        buffer: Buffer.from('tacitus-5-0-transfer-test'),
+        name: 'report-5.0.png',
+        mimeType: 'image/png',
+        buffer: Buffer.from(photo, 'base64'),
       });
 
       // Wait until Bob receives the file offer so the transfer is genuinely active end-to-end

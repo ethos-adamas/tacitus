@@ -1,5 +1,9 @@
 import type { GroupId } from '../../domain/gruppi';
-import { estrattoRisposta, type Messaggio } from '../../domain/messaggi';
+import {
+  estrattoRisposta,
+  fileKind,
+  type Messaggio,
+} from '../../domain/messaggi';
 import type { TacitusId } from '../../domain/tacitusId';
 import { decodeAlbumDataUrl } from '../../infrastructure/album/albumDataUrl';
 import { leggiIdentitaLocale } from '../../infrastructure/identity/identitaLocaleCorrente';
@@ -93,9 +97,10 @@ export const inoltraMessaggi = async (
         const file = new File([new Uint8Array(bytes)], item.file.name, {
           type: item.file.mimeType,
         });
+        const kind = fileKind(item.file);
         accepted = await (to.tipo === 'gruppo'
-          ? inviaFileGruppo(to.id, file, testo)
-          : inviaFileContatto(to.id, file, testo));
+          ? inviaFileGruppo(to.id, file, testo, kind)
+          : inviaFileContatto(to.id, file, testo, kind));
       }
     } else if (item.vocale) {
       const { mimeType, waveform, durationMs } = item.vocale;

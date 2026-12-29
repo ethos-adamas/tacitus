@@ -268,9 +268,9 @@ export const AlbumConsent = ({ tacitusId }: { tacitusId: TacitusId }) => {
       aria-label="Foto e file da questo contatto"
       value={consent}
       onChange={change}>
-      <option value="ask">Chiedi consenso</option>
+      <option value="ask">Chiedi per foto e video</option>
       <option value="allow">Accetta automaticamente</option>
-      <option value="block">Non ricevere</option>
+      <option value="block">Blocca tutti gli allegati</option>
     </SelectField>
   );
 };
@@ -814,9 +814,9 @@ export const AlbumTransferStatus = (props: AlbumTransferStatusProps) => {
         <div className="album-consent" role="status">
           <p>Accettare foto da questo contatto?</p>
           <small>
-            {offer.count} foto. Accettando, anche le successive saranno
-            accettate. Puoi revocare il consenso nelle impostazioni del
-            contatto.
+            {offer.count} foto. Se accetti, riceverai anche le prossime foto e i
+            prossimi video. Se rifiuti, bloccherai tutti gli allegati di questo
+            contatto. Puoi cambiare scelta nelle sue impostazioni.
           </small>
           <div className="album-transfer-actions">
             <Button type="button" onClick={accept}>
@@ -832,9 +832,10 @@ export const AlbumTransferStatus = (props: AlbumTransferStatusProps) => {
         <div className="album-consent" role="status">
           <p data-private>Accettare il file «{fileOffer.name}»?</p>
           <small>
-            Dimensione: {formatFileSize(fileOffer.size)}. Accettando, i
-            successivi allegati di questo contatto saranno accettati
-            automaticamente.
+            {formatFileSize(fileOffer.size)}. Se accetti, riceverai anche le
+            prossime foto e i prossimi video. Se rifiuti, bloccherai tutti gli
+            allegati di questo contatto. Puoi cambiare scelta nelle sue
+            impostazioni.
           </small>
           <div className="album-transfer-actions">
             <Button type="button" onClick={acceptFile}>

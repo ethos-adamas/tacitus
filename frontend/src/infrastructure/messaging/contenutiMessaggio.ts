@@ -1,15 +1,15 @@
 import { MAX_GROUP_MENTIONS } from '../../domain/gruppi';
 import { MAX_POLL_OPTIONS, parseSondaggio } from '../../domain/sondaggi';
 import {
-  isValidFileMimeType,
-  isValidFileName,
   isValidPinTargetMessageId,
   isValidReactionEmoji,
   isValidReplyExcerpt,
   isValidReplyMessageId,
   MAX_GROUP_FILE_BYTES,
   MAX_MESSAGE_LENGTH,
+  parseAllegatoFile,
   parseMessaggioVocale,
+  type AllegatoFile,
   type MessaggioVocale,
   type RiferimentoRisposta,
 } from '../../domain/messaggi';
@@ -59,13 +59,7 @@ export type ContenutoMessaggio =
       data: string;
     }
   | { type: 'group.album.cancel'; id: string }
-  | {
-      type: 'group.file.start';
-      id: string;
-      name: string;
-      mimeType: string;
-      size: number;
-    }
+  | ({ type: 'group.file.start' } & AllegatoFile)
   | {
       type: 'group.file.chunk';
       id: string;
@@ -304,22 +298,16 @@ const parseKnownContenuto = (
       };
     }
     case 'group.file.start': {
-      if (!validAlbumId(item.id)) return invalidContent();
-      const name = stringOf(item.name);
-      if (!isValidFileName(name)) return invalidContent();
-      const mimeType = stringOf(item.mimeType);
-      if (!isValidFileMimeType(mimeType)) return invalidContent();
-      const size = integerInRange(item.size, 1, MAX_GROUP_FILE_BYTES);
-      if (Math.ceil(size / CHUNK_BYTES) > MAX_GROUP_ALBUM_CHUNKS) {
+      const file = parseAllegatoFile(item);
+      if (
+        !file ||
+        !validAlbumId(file.id) ||
+        file.size > MAX_GROUP_FILE_BYTES ||
+        Math.ceil(file.size / CHUNK_BYTES) > MAX_GROUP_ALBUM_CHUNKS
+      ) {
         return invalidContent();
       }
-      return {
-        type: 'group.file.start',
-        id: item.id,
-        name,
-        mimeType,
-        size,
-      };
+      return { type: 'group.file.start', ...file };
     }
     case 'group.file.chunk': {
       if (!validAlbumId(item.id)) return invalidContent();

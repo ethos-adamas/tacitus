@@ -119,7 +119,7 @@ describe('useMessaggiSalvati', () => {
     const doc = new File(['pdf'], 'note.pdf', { type: 'application/pdf' });
     act(() => {
       void result.current.salvaFoto([photo], 'Vacanza');
-      result.current.salvaFile(doc);
+      void result.current.salvaFile(doc, undefined, 'document');
     });
 
     // Then: salva album e file nello store
@@ -128,7 +128,11 @@ describe('useMessaggiSalvati', () => {
     });
     expect(result.current.messaggi.find(m => m.album)?.testo).toBe('Vacanza');
     expect(saveAlbumMock).toHaveBeenCalledTimes(1);
-    expect(salvaFileLocaleMock).toHaveBeenCalledWith(ALICE_ID, doc);
+    expect(salvaFileLocaleMock).toHaveBeenCalledExactlyOnceWith(
+      ALICE_ID,
+      doc,
+      'document',
+    );
     expect(result.current.messaggi.some(m => m.album?.count === 1)).toBe(true);
     expect(result.current.messaggi.some(m => m.file?.id === 'file-1')).toBe(
       true,

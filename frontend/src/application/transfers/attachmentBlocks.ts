@@ -4,10 +4,12 @@ import {
   MAX_GROUP_FILE_BYTES,
   MAX_MESSAGE_LENGTH,
   formatFileSize,
+  type FileKind,
 } from '../../domain/messaggi';
 import { MAX_IMAGES, validateWebP } from '../../infrastructure/album/album';
 import { decodeAlbumDataUrl } from '../../infrastructure/album/albumDataUrl';
-import { prepareLocalFile } from '../../infrastructure/files/fileTransfer';
+import { prepareFileAttachment } from '../../infrastructure/files/fileTransfer';
+import { validStickerContent } from '../../infrastructure/files/stickerFormat';
 import type { LocalIdentity } from '../../infrastructure/identity/localIdentityTypes';
 import {
   fetchAttachmentBlock,
@@ -41,15 +43,17 @@ const prepareContent = async (
   id: string,
   target: AttachmentTarget,
   source: File | Uint8Array[],
+  kind?: FileKind,
 ): Promise<{ details: AttachmentDetails; bytes: Uint8Array }> => {
   const group = target.scope === 'gruppo';
   if (!Array.isArray(source)) {
-    const prepared = await prepareLocalFile(
+    const { meta, bytes } = await prepareFileAttachment(
+      id,
       source,
       group ? MAX_GROUP_FILE_BYTES : MAX_FILE_BYTES,
+      kind,
     );
-    const { name, mimeType, size, bytes } = prepared;
-    return { details: { file: { id, name, mimeType, size } }, bytes };
+    return { details: { file: meta }, bytes };
   }
   if (!source.length || source.length > MAX_IMAGES)
     throw new Error(`Scegli da 1 a ${MAX_IMAGES} foto.`);
@@ -79,6 +83,7 @@ export const stageUpload = async (
   signal: AbortSignal,
   groupAudience?: string,
   clock: () => number = Date.now,
+  kind?: FileKind,
 ): Promise<AttachmentCheckpoint> => {
   if ([...caption].length > MAX_MESSAGE_LENGTH)
     throw new Error('Didascalia troppo lunga.');
@@ -88,7 +93,7 @@ export const stageUpload = async (
   await ensureAttachmentSpace(sourceBytes * 2);
   signal.throwIfAborted();
   const id = crypto.randomUUID();
-  const { details, bytes } = await prepareContent(id, target, source);
+  const { details, bytes } = await prepareContent(id, target, source, kind);
   const blocks: AttachmentBlock[] = [];
   const data: { index: number; bytes: Uint8Array }[] = [];
   for (
@@ -229,9 +234,11 @@ export const storeCompletedAttachment = async (
       plain.fill(0);
     }
     signal.throwIfAborted();
-    if (manifest.file)
+    if (manifest.file) {
+      if (!job.upload && !validStickerContent(manifest.file, bytes))
+        throw new DOMException('Sticker o GIF non validi.', 'DataError');
       await saveFile(identity, scopeId, manifest.file, bytes, job);
-    else {
+    } else {
       let offset = 0;
       const images = manifest.sizes.map(size => {
         const image = bytes.subarray(offset, offset + size);

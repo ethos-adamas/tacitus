@@ -708,7 +708,12 @@ test('5.3 recapita un file a un destinatario offline quando il mittente ha già 
     const back = await bob.context.newPage();
     await back.goto('/');
     await openChatRow(back, alice.nickname);
-    await back.getByRole('button', { name: 'Accetta file' }).click();
+    await expect(
+      back.getByRole('button', { name: 'Scarica progetto.dat' }),
+    ).toBeVisible({ timeout: 15000 });
+    await expect(
+      back.getByRole('button', { name: 'Accetta file' }),
+    ).toHaveCount(0);
     // Then
     const pending = back.waitForEvent('download');
     await back.getByRole('button', { name: 'Scarica progetto.dat' }).click();

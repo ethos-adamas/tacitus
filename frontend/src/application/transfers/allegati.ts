@@ -1,7 +1,12 @@
 import { isAnyOf } from '@reduxjs/toolkit';
 import type { GroupId } from '../../domain/gruppi';
 import { ASYNC_ATTACHMENTS_FEATURE } from '../../domain/relazioni';
-import { MAX_GROUP_FILE_BYTES, type Messaggio } from '../../domain/messaggi';
+import {
+  MAX_GROUP_FILE_BYTES,
+  requiresMediaConsent,
+  type FileKind,
+  type Messaggio,
+} from '../../domain/messaggi';
 import type { TacitusId } from '../../domain/tacitusId';
 import {
   defaultApplicationPorts,
@@ -93,6 +98,15 @@ type Transfer = {
 
 const MAX_TRANSFERS = 32;
 const MAX_PENDING_BYTES = 128 * 1024 * 1024;
+
+const acceptedForDownload = (
+  state: RootState,
+  job: Pick<IncomingAttachment, 'scope' | 'fromId' | 'manifest'>,
+): boolean =>
+  job.scope === 'gruppo' ||
+  !requiresMediaConsent(job.manifest.file) ||
+  state.album.preferenze.contatti[job.fromId] === 'allow';
+
 export const createAttachmentTransfers = (
   store: Store,
   ports: ApplicationPorts,
@@ -142,8 +156,7 @@ export const createAttachmentTransfers = (
         !state.relazioni.blocchi[job.scopeId] &&
         (job.upload ||
           (job.fromId === job.scopeId &&
-            (!job.accepted ||
-              state.album.preferenze.contatti[job.scopeId] === 'allow'))),
+            (!job.accepted || acceptedForDownload(state, job)))),
       );
     }
     const group = state.gruppi.perGruppo[job.scopeId];
@@ -402,7 +415,10 @@ export const createAttachmentTransfers = (
         job.announced = true;
         await io.commitAttachment(identity, job);
         signal.throwIfAborted();
-        if (!(await awaitLiveConsent(task))) {
+        if (
+          requiresMediaConsent(job.manifest.file) &&
+          !(await awaitLiveConsent(task))
+        ) {
           if (current(task)) {
             report(
               job.manifest.file
@@ -424,6 +440,15 @@ export const createAttachmentTransfers = (
           void io
             .deleteContactAlbums(job.scopeId, job.manifest.id)
             .catch(() => undefined);
+        return;
+      }
+      if (
+        !job.upload &&
+        reason instanceof DOMException &&
+        reason.name === 'DataError'
+      ) {
+        report('Allegato ricevuto non valido.');
+        remove(task, false);
         return;
       }
       if (isAttachmentTransferError(reason)) {
@@ -515,11 +540,8 @@ export const createAttachmentTransfers = (
         for (const job of checkpoints) {
           if (generation !== epoch) return;
           if (jobs.has(job.manifest.id)) continue;
-          if (!job.upload && job.scope === 'contatto') {
-            job.accepted =
-              store.getState().album.preferenze.contatti[job.scopeId] ===
-              'allow';
-          }
+          if (!job.upload)
+            job.accepted = acceptedForDownload(store.getState(), job);
           if (
             exists(store.getState(), job) &&
             (job.upload ||
@@ -577,6 +599,7 @@ export const createAttachmentTransfers = (
     target: AttachmentTarget,
     input: File | Uint8Array[],
     caption = '',
+    kind?: FileKind,
   ): Promise<boolean> => {
     const foreground = !store.getState().album.progresso[target.scopeId];
     const queued = [...jobs.values()].filter(
@@ -625,6 +648,7 @@ export const createAttachmentTransfers = (
               .filter(task => task.data.upload)
               .map(task => task.data.created + 1),
           ),
+        kind,
       );
       if (
         controller.signal.aborted ||
@@ -669,7 +693,6 @@ export const createAttachmentTransfers = (
     if (generation !== epoch) return;
     const state = store.getState();
     const { manifest, fromId } = input;
-    const userConsent = state.album.preferenze.contatti[fromId];
     const job: AttachmentCheckpoint = {
       ...(input.scope === 'contatto'
         ? { scope: input.scope, scopeId: input.scopeId }
@@ -682,7 +705,7 @@ export const createAttachmentTransfers = (
       expires: Math.min(ports.clock(), input.creatoIl) + ATTACHMENT_TTL_MS,
       upload: false,
       next: 0,
-      accepted: input.scope === 'gruppo' || userConsent === 'allow',
+      accepted: acceptedForDownload(state, input),
     };
     if (jobs.has(manifest.id)) return;
     if (exists(state, job) && (await io.hasLocalAttachment(identity, job)))

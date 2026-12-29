@@ -14,7 +14,11 @@ Il client cifra ogni blocco separatamente con AES-256-GCM, chiave casuale e IV c
 
 Dopo il caricamento il mittente invia un contenuto applicativo `chat.attachment` tramite i messaggi cifrati del wire V5. Ogni dispositivo raggiunto in privato riceve una busta con il Double Ratchet. Nel Gruppo il mittente usa la Sender Key. La busta autentica il nome, il tipo, le dimensioni, la didascalia, l'ordine dei blocchi, i digest e i parametri di decifratura. L'ID stabile dell'allegato permette di riconoscere una proposta ripetuta dopo una conferma persa.
 
-Il destinatario in privato deve autorizzare il download al primo invio o dopo la revoca del consenso. La sua app conserva la proposta cifrata mentre aspetta. Le impostazioni di ricezione e i blocchi prevalgono sui consensi precedenti. Nei Gruppi valgono anche appartenenza e revoche. Un invio preparato offline viene scartato se cambiano i membri del Gruppo.
+Da Tacitus 5.4.0, in privato il destinatario autorizza il download della prima foto o del primo video, anche quando il mittente li invia come documenti. La sua app conserva la proposta cifrata mentre aspetta. L'accettazione vale per le foto e i video successivi fino alla revoca. Sticker, GIF e altri file arrivano senza richiesta e lasciano invariato il consenso. Il rifiuto blocca tutti gli allegati di quel Contatto. Le impostazioni di ricezione e i Blocchi prevalgono sui consensi precedenti. Nei Gruppi valgono anche appartenenza e revoche. Un invio preparato offline viene scartato se cambiano i membri del Gruppo.
+
+Il campo facoltativo `kind` nei metadati cifrati del file indica `sticker`, `gif`, `video` o `document`. Accompagna il messaggio durante l'inoltro, il salvataggio e la sincronizzazione. I client verificano tipo MIME e dimensioni, poi controllano il formato binario di sticker e GIF prima di archiviarli. Gli sticker PNG o WebP possono pesare fino a 2 MiB, le GIF fino a 10 MiB. Il limite per lato delle immagini in linea è 4.096 pixel. Un documento esplicito mantiene la scheda file.
+
+Nel ripristino delle proposte 5.3.0 il client ricalcola il consenso richiesto. Per i messaggi precedenti senza `kind` riconosce le GIF dal MIME e gli sticker dal nome `adesivo-…` con estensione PNG o WebP e MIME corrispondente. Nel trasferimento classico l'app risponde automaticamente alla proposta dei file che non richiedono consenso per permettere al mittente di inviare i blocchi. I client precedenti ignorano il nuovo campo e continuano ad applicare le proprie regole di consenso e visualizzazione.
 
 ## Persistenza e limiti
 

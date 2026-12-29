@@ -38,11 +38,7 @@ import {
 } from '../../../infrastructure/relay/relayAttivo';
 import type { RelayCommands } from '../../../infrastructure/relay/relayConnection';
 import { sessioniSicureAttive } from '../../../infrastructure/secure-session/sessioniSicureAttive';
-import {
-  annullaFile,
-  inviaFileContatto,
-  rispondiFileContatto,
-} from '../../files/trasferimentiFile';
+import { annullaFile, inviaFileContatto } from '../../files/trasferimentiFile';
 import { rootReducer } from '../../store/rootReducer';
 import {
   codaDrenata,
@@ -676,7 +672,7 @@ describe('allegati asincroni', () => {
       manifest.blocks[0].key,
     );
     expect((await loadFile(identity, bob, manifest.id)).bytes).toEqual(bytes);
-    // When: Bob torna, riceve la proposta e la accetta senza che Alice sia presente.
+    // When: Bob torna e riceve il PDF senza approvazione con Alice offline.
     const receiver = await setup(bob);
     const download = vi.fn(
       async (url: string) => new Response(new Uint8Array(uploaded.get(url)!)),
@@ -690,17 +686,21 @@ describe('allegati asincroni', () => {
       creatoIl: Date.now(),
       notify: false,
     });
-    expect(download).not.toHaveBeenCalled();
-    expect(receiver.store.getState().album.offerteFile[alice].name).toBe(
-      'privato.pdf',
-    );
-    rispondiFileContatto(alice, true);
+    expect(receiver.store.getState().album.offerteFile[alice]).toBeUndefined();
     // Then
     await vi.waitFor(() =>
       expect(
         receiver.store.getState().conversazioni.perContatto[alice]?.messaggi,
       ).toHaveLength(1),
     );
+    expect(download).toHaveBeenCalledTimes(2);
+    expect(
+      receiver.store.getState().album.preferenze.contatti[alice],
+    ).toBeUndefined();
+    expect(
+      receiver.store.getState().conversazioni.perContatto[alice].messaggi[0]
+        .file?.name,
+    ).toBe('privato.pdf');
     expect(
       (await loadFile(receiver.identity, alice, manifest.id)).bytes,
     ).toEqual(bytes);

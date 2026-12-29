@@ -1,11 +1,15 @@
 import {
   formatFileSize,
-  isValidFileMimeType,
-  isValidFileName,
   MAX_FILE_BYTES,
+  MAX_GIF_BYTES,
+  MAX_STICKER_BYTES,
+  parseAllegatoFile,
   sanitizeFileMimeType,
   sanitizeFileName,
+  type AllegatoFile,
+  type FileKind,
 } from '../../domain/messaggi';
+import { stickerSignature, validStickerContent } from './stickerFormat';
 import { base64UrlDecodedByteLength } from '../encoding/base64Url';
 import {
   readJpegExifOrientation,
@@ -16,7 +20,6 @@ export const FILE_CHUNK_BYTES = 18_000;
 export const IMAGE_METADATA_STRIP_ERROR =
   'Impossibile rimuovere i metadati dall’immagine selezionata.';
 
-const PNG_SIGNATURE = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a] as const;
 const ISOBMFF_IMAGE_BRANDS = new Set([
   'heic',
   'heix',
@@ -64,13 +67,7 @@ export const validFileId = (id: unknown): id is string =>
   typeof id === 'string' && UUID_V4.test(id);
 
 export type DirectFileFrame =
-  | {
-      type: 'file.offer';
-      id: string;
-      name: string;
-      mimeType: string;
-      size: number;
-    }
+  | ({ type: 'file.offer' } & AllegatoFile)
   | { type: 'file.answer'; id: string; accepted: boolean }
   | { type: 'file.chunk'; id: string; offset: number; data: string }
   | { type: 'file.ack'; id: string; offset: number }
@@ -109,24 +106,9 @@ export const parseDirectFileFrame = (
   if (!('id' in item) || !validFileId(item.id)) return invalid();
   const { id, type } = item;
 
-  if (
-    type === 'file.offer' &&
-    'name' in item &&
-    typeof item.name === 'string' &&
-    isValidFileName(item.name) &&
-    'mimeType' in item &&
-    typeof item.mimeType === 'string' &&
-    isValidFileMimeType(item.mimeType) &&
-    'size' in item &&
-    integer(item.size, 1, MAX_FILE_BYTES)
-  ) {
-    return {
-      type,
-      id,
-      name: item.name,
-      mimeType: item.mimeType,
-      size: item.size,
-    };
+  if (type === 'file.offer') {
+    const file = parseAllegatoFile(item);
+    return file ? { type, ...file } : invalid();
   }
   if (
     type === 'file.answer' &&
@@ -195,25 +177,8 @@ const detectImageMagic = (
   ) {
     return 'jpeg';
   }
-  if (
-    bytes.length >= PNG_SIGNATURE.length &&
-    PNG_SIGNATURE.every((expected, index) => bytes[index] === expected)
-  ) {
-    return 'png';
-  }
-  if (
-    bytes.length >= 12 &&
-    readAscii(bytes, 0, 4) === 'RIFF' &&
-    readAscii(bytes, 8, 4) === 'WEBP'
-  ) {
-    return 'webp';
-  }
-  if (bytes.length >= 6) {
-    const header = readAscii(bytes, 0, 6);
-    if (header === 'GIF87a' || header === 'GIF89a') {
-      return 'gif';
-    }
-  }
+  const signature = stickerSignature(bytes);
+  if (signature) return signature;
   if (
     bytes.length >= 4 &&
     ((bytes[0] === 0x49 &&
@@ -411,6 +376,7 @@ const MAGIC_DEFAULT_MIME: Record<
 export const prepareLocalFile = async (
   file: File,
   maxBytes: number,
+  kind?: FileKind,
 ): Promise<PreparedLocalFile> => {
   if (file.size < 1) {
     throw new Error('Impossibile inviare un file vuoto.');
@@ -429,6 +395,15 @@ export const prepareLocalFile = async (
   let bytes: Uint8Array = rawBytes;
 
   const detectedMagic = detectImageMagic(rawBytes);
+  if (
+    (kind === 'sticker' &&
+      !(
+        (detectedMagic === 'png' || detectedMagic === 'webp') &&
+        mimeType === MAGIC_DEFAULT_MIME[detectedMagic]
+      )) ||
+    (kind === 'gif' && (detectedMagic !== 'gif' || mimeType !== 'image/gif'))
+  )
+    throw new Error('Formato sticker o GIF non valido.');
   const looksLikeImage =
     detectedMagic !== undefined ||
     mimeType.startsWith('image/') ||
@@ -449,9 +424,7 @@ export const prepareLocalFile = async (
         }
       }
       bytes = scrubbed;
-      if (mimeType === 'application/octet-stream') {
-        mimeType = MAGIC_DEFAULT_MIME.jpeg;
-      }
+      mimeType = MAGIC_DEFAULT_MIME.jpeg;
     } else if (
       detectedMagic === 'png' ||
       detectedMagic === 'webp' ||
@@ -462,9 +435,7 @@ export const prepareLocalFile = async (
       } catch {
         throw new Error(IMAGE_METADATA_STRIP_ERROR);
       }
-      if (mimeType === 'application/octet-stream') {
-        mimeType = MAGIC_DEFAULT_MIME[detectedMagic];
-      }
+      mimeType = MAGIC_DEFAULT_MIME[detectedMagic];
     } else {
       const reencoded = await reencodeOtherImage(file, name, maxBytes);
       bytes = reencoded.bytes;
@@ -485,4 +456,25 @@ export const prepareLocalFile = async (
     size: bytes.length,
     bytes,
   };
+};
+
+export const prepareFileAttachment = async (
+  id: string,
+  source: File,
+  maxBytes: number,
+  kind?: FileKind,
+): Promise<{ id: string; meta: AllegatoFile; bytes: Uint8Array }> => {
+  if (kind === 'sticker') maxBytes = Math.min(maxBytes, MAX_STICKER_BYTES);
+  if (kind === 'gif') maxBytes = Math.min(maxBytes, MAX_GIF_BYTES);
+  const { bytes, ...metadata } = await prepareLocalFile(source, maxBytes, kind);
+  // An ordinary photo must never inherit the old picker's filename convention.
+  if (!kind && metadata.mimeType.startsWith('image/'))
+    kind =
+      metadata.mimeType === 'image/gif' && bytes.length <= MAX_GIF_BYTES
+        ? 'gif'
+        : 'document';
+  const meta = parseAllegatoFile({ id, ...metadata, kind });
+  if (!meta || !validStickerContent(meta, bytes))
+    throw new Error('Formato o dimensioni del file non validi.');
+  return { id, meta, bytes };
 };

@@ -9,7 +9,9 @@ import {
 import {
   MAX_FILE_BYTES,
   MAX_GROUP_FILE_BYTES,
+  requiresMediaConsent,
   type AllegatoFile,
+  type FileKind,
 } from '../../domain/messaggi';
 import type { TacitusId } from '../../domain/tacitusId';
 import {
@@ -19,9 +21,10 @@ import {
 import {
   FILE_CHUNK_BYTES,
   parseDirectFileFrame,
-  prepareLocalFile,
+  prepareFileAttachment,
   type DirectFileFrame,
 } from '../../infrastructure/files/fileTransfer';
+import { validStickerContent } from '../../infrastructure/files/stickerFormat';
 import { leggiIdentitaLocale } from '../../infrastructure/identity/identitaLocaleCorrente';
 import { announceLocalSyncedAsset } from '../../infrastructure/media/assetSyncBridge';
 import type { ContenutoMessaggio } from '../../infrastructure/messaging/contenutiMessaggio';
@@ -46,11 +49,8 @@ export type GroupFileFrame = Extract<
   { type: `group.file.${string}` }
 >;
 
-type PreparedFile = {
-  id: string;
-  meta: AllegatoFile;
-  bytes: Uint8Array;
-};
+type OutgoingFile = { rawFile: File; kind?: FileKind };
+type PreparedFile = Awaited<ReturnType<typeof prepareFileAttachment>>;
 
 type IncomingFileState = {
   id: string;
@@ -60,24 +60,6 @@ type IncomingFileState = {
 };
 
 const MAX_INCOMING_GROUP_FILES = 8;
-
-const prepareFileForTransfer = async (
-  rawFile: File,
-  maxBytes: number,
-): Promise<PreparedFile> => {
-  const prepared = await prepareLocalFile(rawFile, maxBytes);
-  const id = crypto.randomUUID();
-  return {
-    id,
-    meta: {
-      id,
-      name: prepared.name,
-      mimeType: prepared.mimeType,
-      size: prepared.size,
-    },
-    bytes: prepared.bytes,
-  };
-};
 
 const iterateFileChunks = <TChunk>(
   prepared: PreparedFile,
@@ -170,12 +152,13 @@ const appendIncomingFileChunk = (
 };
 
 const directFileController = createDirectOfferTransferController<
-  File,
+  OutgoingFile,
   PreparedFile,
   IncomingFileState,
   DirectFileFrame
 >({
   chunkDelayMs: 25,
+  requiresConsent: item => requiresMediaConsent(item.meta),
   reportParseErrors: true,
   messages: {
     notInitialized: 'Servizio file non inizializzato.',
@@ -190,16 +173,14 @@ const directFileController = createDirectOfferTransferController<
     genericFallback: 'Trasferimento file non riuscito.',
     invalidReceived: 'File ricevuto non valido.',
   },
-  prepareOutgoing: rawFile => prepareFileForTransfer(rawFile, MAX_FILE_BYTES),
+  prepareOutgoing: ({ rawFile, kind }) =>
+    prepareFileAttachment(crypto.randomUUID(), rawFile, MAX_FILE_BYTES, kind),
   preparingProgressText: prepared => `Preparazione ${prepared.meta.name}…`,
   saveOutgoing: (identity, peer, prepared) =>
     saveFile(identity, peer, prepared.meta, prepared.bytes),
   buildOfferFrame: prepared => ({
     type: 'file.offer',
-    id: prepared.meta.id,
-    name: prepared.meta.name,
-    mimeType: prepared.meta.mimeType,
-    size: prepared.meta.size,
+    ...prepared.meta,
   }),
   buildAnswerFrame: (id, accepted) => ({
     type: 'file.answer',
@@ -238,16 +219,8 @@ const directFileController = createDirectOfferTransferController<
     if (offerFrame.type !== 'file.offer') {
       throw new Error('File ricevuto non valido.');
     }
-    return {
-      id: offerFrame.id,
-      meta: {
-        id: offerFrame.id,
-        name: offerFrame.name,
-        mimeType: offerFrame.mimeType,
-        size: offerFrame.size,
-      },
-      offset: 0,
-    };
+    const { type: _type, ...meta } = offerFrame;
+    return { id: meta.id, meta, offset: 0 };
   },
   dispatchOfferReceived: (dispatch, peer, state) => {
     dispatch(
@@ -284,7 +257,7 @@ const directFileController = createDirectOfferTransferController<
     };
   },
   saveIncoming: async (identity, peer, state) => {
-    if (!state.buffer) {
+    if (!state.buffer || !validStickerContent(state.meta, state.buffer)) {
       throw new Error('File ricevuto non valido.');
     }
     await saveFile(identity, peer, state.meta, state.buffer);
@@ -304,7 +277,7 @@ const directFileController = createDirectOfferTransferController<
 });
 
 const groupFileController = createGroupBroadcastTransferController<
-  File,
+  OutgoingFile,
   PreparedFile,
   IncomingFileState,
   GroupFileFrame
@@ -325,17 +298,19 @@ const groupFileController = createGroupBroadcastTransferController<
   },
   validateReady: (state, groupId, sessioni) =>
     state.gruppi.prontiPerGruppo[groupId] === true && sessioni.pronto(groupId),
-  prepareOutgoing: rawFile =>
-    prepareFileForTransfer(rawFile, MAX_GROUP_FILE_BYTES),
+  prepareOutgoing: ({ rawFile, kind }) =>
+    prepareFileAttachment(
+      crypto.randomUUID(),
+      rawFile,
+      MAX_GROUP_FILE_BYTES,
+      kind,
+    ),
   preparingProgressText: prepared => `Preparazione ${prepared.meta.name}…`,
   saveOutgoing: (identity, groupId, prepared) =>
     saveFile(identity, groupId, prepared.meta, prepared.bytes),
   buildStartFrame: prepared => ({
     type: 'group.file.start',
-    id: prepared.meta.id,
-    name: prepared.meta.name,
-    mimeType: prepared.meta.mimeType,
-    size: prepared.meta.size,
+    ...prepared.meta,
   }),
   buildCancelFrame: id => ({ type: 'group.file.cancel', id }),
   iterateOutgoingChunks: iterateGroupFileChunks,
@@ -362,16 +337,8 @@ const groupFileController = createGroupBroadcastTransferController<
     if (startFrame.type !== 'group.file.start') {
       throw new Error('File ricevuto nel gruppo non valido.');
     }
-    return {
-      id: startFrame.id,
-      meta: {
-        id: startFrame.id,
-        name: startFrame.name,
-        mimeType: startFrame.mimeType,
-        size: startFrame.size,
-      },
-      offset: 0,
-    };
+    const { type: _type, ...meta } = startFrame;
+    return { id: meta.id, meta, offset: 0 };
   },
   startProgressText: state => `Ricezione ${state.meta.name}…`,
   applyIncomingChunk: async (state, chunkFrame) => {
@@ -390,7 +357,7 @@ const groupFileController = createGroupBroadcastTransferController<
     };
   },
   saveIncoming: async (identity, groupId, state, isOwnSibling) => {
-    if (!state.buffer) {
+    if (!state.buffer || !validStickerContent(state.meta, state.buffer)) {
       throw new Error('File ricevuto nel gruppo non valido.');
     }
     await saveFile(identity, groupId, state.meta, state.buffer);
@@ -430,10 +397,16 @@ export const inviaFileContatto = (
   peer: TacitusId,
   rawFile: File,
   caption?: string,
+  kind?: FileKind,
 ): Promise<boolean> =>
   usaAllegatiAsincroni(peer, caption, rawFile.size)
-    ? inviaAllegato({ scope: 'contatto', scopeId: peer }, rawFile, caption)
-    : directFileController.send(peer, rawFile);
+    ? inviaAllegato(
+        { scope: 'contatto', scopeId: peer },
+        rawFile,
+        caption,
+        kind,
+      )
+    : directFileController.send(peer, { rawFile, kind });
 
 export const riceviFrameFileContatto = (
   peer: TacitusId,
@@ -445,10 +418,16 @@ export const inviaFileGruppo = (
   groupId: GroupId,
   rawFile: File,
   caption?: string,
+  kind?: FileKind,
 ): Promise<boolean> =>
   usaAllegatiAsincroni()
-    ? inviaAllegato({ scope: 'gruppo', scopeId: groupId }, rawFile, caption)
-    : groupFileController.send(groupId, rawFile);
+    ? inviaAllegato(
+        { scope: 'gruppo', scopeId: groupId },
+        rawFile,
+        caption,
+        kind,
+      )
+    : groupFileController.send(groupId, { rawFile, kind });
 
 export const riceviFrameFileGruppo = (
   groupId: GroupId,
@@ -470,9 +449,18 @@ export const riceviFrameFileGruppo = (
 export const salvaFileLocale = async (
   ownId: TacitusId,
   rawFile: File,
+  kind?: FileKind,
 ): Promise<AllegatoFile> => {
-  const prepared = await prepareFileForTransfer(rawFile, MAX_FILE_BYTES);
-  await saveFile(leggiIdentitaLocale(), ownId, prepared.meta, prepared.bytes);
+  const identity = leggiIdentitaLocale();
+  const prepared = await prepareFileAttachment(
+    crypto.randomUUID(),
+    rawFile,
+    MAX_FILE_BYTES,
+    kind,
+  );
+  if (identity.tacitusId !== ownId || leggiIdentitaLocale().tacitusId !== ownId)
+    throw new Error('Identità locale cambiata.');
+  await saveFile(identity, ownId, prepared.meta, prepared.bytes);
   return prepared.meta;
 };
 

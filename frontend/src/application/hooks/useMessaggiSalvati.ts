@@ -1,5 +1,5 @@
 import { useCallback } from 'react';
-import type { RiferimentoRisposta } from '../../domain/messaggi';
+import type { FileKind, RiferimentoRisposta } from '../../domain/messaggi';
 import { registraEmojiReazione } from '../../infrastructure/emoji/reactionFrequency';
 import { leggiIdentitaLocale } from '../../infrastructure/identity/identitaLocaleCorrente';
 import { announceLocalSyncedAsset } from '../../infrastructure/media/assetSyncBridge';
@@ -106,27 +106,30 @@ export const useMessaggiSalvati = () => {
   );
 
   const salvaFile = useCallback(
-    (file: File, caption = '') => {
-      if (!ownId) return;
-      void (async () => {
-        try {
-          const meta = await salvaFileLocale(ownId, file);
-          dispatch(
-            messaggioSalvatoAggiunto({
-              id: meta.id,
-              direzione: 'inviato',
-              testo: caption,
-              creatoIl: Date.now(),
-              file: meta,
-            }),
-          );
-          void announceLocalSyncedAsset('file', ownId, meta.id);
-        } catch (reason) {
-          segnalaErroreAllegato(reason);
-        }
-      })();
+    async (file: File, caption = '', kind?: FileKind) => {
+      if (!ownId) return false;
+      try {
+        const meta = await salvaFileLocale(ownId, file, kind);
+        const current = store.getState().identitaLocale;
+        if (current.stato !== 'pronta' || current.identita.tacitusId !== ownId)
+          return false;
+        dispatch(
+          messaggioSalvatoAggiunto({
+            id: meta.id,
+            direzione: 'inviato',
+            testo: caption,
+            creatoIl: Date.now(),
+            file: meta,
+          }),
+        );
+        void announceLocalSyncedAsset('file', ownId, meta.id);
+        return true;
+      } catch (reason) {
+        segnalaErroreAllegato(reason);
+        return false;
+      }
     },
-    [dispatch, ownId, segnalaErroreAllegato],
+    [dispatch, ownId, segnalaErroreAllegato, store],
   );
 
   const aggiungiMessaggioVocale = useCallback(

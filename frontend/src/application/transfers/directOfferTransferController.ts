@@ -52,6 +52,7 @@ export type DirectTransferStrategy<
   chunkTimeoutMs?: number;
   chunkDelayMs: number;
   reportParseErrors?: boolean;
+  requiresConsent?: (item: TPrepared | TIncomingState) => boolean;
   messages: Readonly<{
     notInitialized: string;
     busy: string;
@@ -165,6 +166,7 @@ export const createDirectOfferTransferController = <
     strategy.maxPendingOffers ?? DEFAULT_MAX_PENDING_OFFERS;
   const offerTimeoutMs = strategy.offerTimeoutMs ?? DEFAULT_OFFER_TIMEOUT_MS;
   const chunkTimeoutMs = strategy.chunkTimeoutMs ?? DEFAULT_CHUNK_TIMEOUT_MS;
+  const requiresConsent = strategy.requiresConsent ?? (() => true);
 
   let store: DirectTransferStore | undefined;
   const incoming = new Map<TacitusId, IncomingRecord>();
@@ -198,7 +200,7 @@ export const createDirectOfferTransferController = <
     clearTimeout(transfer.timer);
     if (incoming.get(transfer.peer) !== transfer) return;
     incoming.delete(transfer.peer);
-    if (store) {
+    if (store && requiresConsent(transfer.state)) {
       strategy.dispatchOfferClosed(store.dispatch, transfer.peer);
     }
     progress(transfer.peer);
@@ -227,6 +229,7 @@ export const createDirectOfferTransferController = <
     const state = store.getState();
     return (
       !!state.relazioni.contatti[peer] &&
+      !state.relazioni.blocchi[peer] &&
       state.album.preferenze.abilitate &&
       state.album.preferenze.contatti[peer] !== 'block'
     );
@@ -283,10 +286,12 @@ export const createDirectOfferTransferController = <
     }
     if (shouldAccept) {
       transfer.accepted = true;
-      store?.dispatch(
-        consensoFotoCambiato({ tacitusId: peer, consenso: 'allow' }),
-      );
-      if (store) {
+      // An automatic file.answer only starts the classic chunk protocol.
+      // It must never authorize the next photo or video.
+      if (store && requiresConsent(transfer.state)) {
+        store.dispatch(
+          consensoFotoCambiato({ tacitusId: peer, consenso: 'allow' }),
+        );
         strategy.dispatchOfferClosed(store.dispatch, peer);
       }
       progress(peer, strategy.acceptedProgressText(transfer.state));
@@ -340,7 +345,8 @@ export const createDirectOfferTransferController = <
       if (outgoing !== transfer) {
         throw new Error(strategy.messages.interrupted);
       }
-      progress(peer, strategy.messages.waitingConsent);
+      if (requiresConsent(prepared))
+        progress(peer, strategy.messages.waitingConsent);
       sentAnyFrame = true;
       await waitForReply(
         transfer,
@@ -442,7 +448,10 @@ export const createDirectOfferTransferController = <
       const transfer: IncomingRecord = { peer, state, accepted: false };
       incoming.set(peer, transfer);
       touch(transfer, offerTimeoutMs);
-      if (store?.getState().album.preferenze.contatti[peer] === 'allow') {
+      if (
+        !requiresConsent(state) ||
+        store?.getState().album.preferenze.contatti[peer] === 'allow'
+      ) {
         respond(peer, true);
       } else if (store) {
         strategy.dispatchOfferReceived(store.dispatch, peer, state);
@@ -605,7 +614,11 @@ export const createDirectOfferTransferController = <
       effect: ({ payload }) => {
         if (payload.consenso !== 'allow') {
           const transfer = incoming.get(payload.tacitusId);
-          if (transfer && (transfer.accepted || payload.consenso === 'block')) {
+          if (
+            transfer &&
+            (payload.consenso === 'block' ||
+              (transfer.accepted && requiresConsent(transfer.state)))
+          ) {
             cancelIncomingWithFrame(transfer);
             store?.dispatch(statoCrittograficoAggiornato());
           }

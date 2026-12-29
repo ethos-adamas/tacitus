@@ -31,14 +31,12 @@ import { parseNickname } from '../../domain/identitaLocale';
 import { conDatiPersonali } from '../../domain/messaggiSalvati';
 import { parseSondaggioSalvato } from '../../domain/sondaggi';
 import {
-  isValidFileMimeType,
-  isValidFileName,
   isValidPinTargetMessageId,
   isValidReactionEmoji,
   isValidReplyExcerpt,
   isValidReplyMessageId,
-  MAX_FILE_BYTES,
   MAX_PINNED_MESSAGES_PER_CHAT,
+  parseAllegatoFile,
   parseMessaggioVocale,
   parseRegistrazioneVocale,
   type AllegatoFile,
@@ -365,21 +363,8 @@ const parseVoiceMeta = (value: unknown): MessaggioVocale | undefined => {
 
 const parseFileMeta = (value: unknown): AllegatoFile | undefined => {
   if (value === undefined) return undefined;
-  const data = record(value);
-  const size = number(data.size);
-  const name = string(data.name);
-  const mimeType = string(data.mimeType);
-  if (
-    !validAlbumId(data.id) ||
-    !isValidFileName(name) ||
-    !isValidFileMimeType(mimeType) ||
-    !Number.isInteger(size) ||
-    size < 1 ||
-    size > MAX_FILE_BYTES
-  ) {
-    return invalidData();
-  }
-  return { id: data.id, name, mimeType, size };
+  const file = parseAllegatoFile(value);
+  return file && validAlbumId(file.id) ? file : invalidData();
 };
 
 const parseSharedContactMeta = (
