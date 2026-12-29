@@ -6,40 +6,14 @@ import { muteGruppoAggiornato } from '../../application/store/gruppiSlice';
 import type { MuteChat } from '../../domain/preferenze';
 import { Modal } from '../kit/Modal';
 import { ChatMute } from './ChatMute';
-import {
-  Archive,
-  ArchiveRestore,
-  BellOff,
-  ListChecks,
-  Trash2,
-  X,
-} from 'lucide-react';
+import { Archive, ArchiveRestore, BellOff, Trash2, X } from 'lucide-react';
 import { useDispatch, useSelector } from '../../application/store/hooks';
 import { archivioChatImpostato } from '../../application/store/chatArchiviateSlice';
 import { erroreMostrato } from '../../application/store/feedbackSlice';
-import {
-  selezioneChatAvviata,
-  selezioneChatChiusa,
-} from '../../application/store/navigazioneSlice';
+import { selezioneChatChiusa } from '../../application/store/navigazioneSlice';
 import { selectElencoChatOrdinato } from '../../application/store/selectors';
 import { MAX_CHAT_ARCHIVIATE } from '../../domain/elencoChat';
 import { Button } from '../kit/Button';
-
-export const ChatSelectionTrigger = () => {
-  const dispatch = useDispatch();
-  const start = () => dispatch(selezioneChatAvviata());
-  return (
-    <Button
-      type="button"
-      className="icon-button"
-      variant="ghost"
-      onClick={start}
-      aria-label="Seleziona chat"
-      title="Seleziona chat">
-      <ListChecks size={20} aria-hidden="true" />
-    </Button>
-  );
-};
 
 export const ChatSelection = ({ archived }: { archived: boolean }) => {
   const dispatch = useDispatch();

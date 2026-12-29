@@ -25,8 +25,12 @@ const navigazioneSlice = createSlice({
   name: 'navigazione',
   initialState,
   reducers: {
-    selezioneChatAvviata: state => {
+    selezioneChatAvviata: (
+      state,
+      { payload }: PayloadAction<ChiaveChat | undefined>,
+    ) => {
       state.selezioneChat = {};
+      if (payload) state.selezioneChat[payload] = true;
       state.contattiRidotti = false;
     },
     selezioneChatAlternata: (state, { payload }: PayloadAction<ChiaveChat>) => {

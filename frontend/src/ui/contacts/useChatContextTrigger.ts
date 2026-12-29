@@ -25,12 +25,10 @@ type OpenContextState = {
   triggerEl: HTMLElement | null;
 };
 
-type TouchGesture = {
+type RowPress = {
   pointerId: number;
   startX: number;
   startY: number;
-  chiave: ChiaveChat;
-  triggerEl: HTMLElement;
 };
 
 const voceLabel = (voce: VoceChatElenco): string =>
@@ -43,12 +41,14 @@ type UseChatContextTriggerOptions = {
   recenti: readonly VoceChatElenco[];
   archiviate?: readonly VoceChatElenco[];
   isDragActive?: () => boolean;
+  onLongPress: (chiave: ChiaveChat) => void;
 };
 
 export const useChatContextTrigger = ({
   archiviate = EMPTY_ARCHIVED,
   fissate,
   isDragActive,
+  onLongPress,
   recenti,
 }: UseChatContextTriggerOptions) => {
   const [openState, setOpenState] = useState<OpenContextState | undefined>(
@@ -62,7 +62,7 @@ export const useChatContextTrigger = ({
   const ghostTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(
     undefined,
   );
-  const gestureRef = useRef<TouchGesture | undefined>(undefined);
+  const gestureRef = useRef<RowPress | undefined>(undefined);
   const activeLongPressPointerRef = useRef<number | undefined>(undefined);
   const suppressGhostClickRef = useRef(false);
 
@@ -94,6 +94,8 @@ export const useChatContextTrigger = ({
 
   useEffect(() => {
     const handleWindowPointerDown = () => {
+      cancelLongPress();
+      activeLongPressPointerRef.current = undefined;
       suppressGhostClickRef.current = false;
       clearGhostTimer();
     };
@@ -102,7 +104,10 @@ export const useChatContextTrigger = ({
       if (gestureRef.current?.pointerId === event.pointerId) {
         cancelLongPress();
       }
-      if (activeLongPressPointerRef.current === event.pointerId) {
+      if (
+        activeLongPressPointerRef.current !== undefined &&
+        activeLongPressPointerRef.current === event.pointerId
+      ) {
         activeLongPressPointerRef.current = undefined;
         suppressGhostClickRef.current = true;
         clearGhostTimer();
@@ -119,7 +124,7 @@ export const useChatContextTrigger = ({
       clearGhostTimer();
       if (
         event.target instanceof Element &&
-        event.target.closest('.chat-context-menu')
+        !event.target.closest('[data-chat-row]')
       ) {
         return;
       }
@@ -131,12 +136,16 @@ export const useChatContextTrigger = ({
     window.addEventListener('pointerup', handleWindowPointerEnd, true);
     window.addEventListener('pointercancel', handleWindowPointerEnd, true);
     window.addEventListener('click', handleWindowClick, true);
+    window.addEventListener('scroll', cancelLongPress, true);
+    window.addEventListener('blur', cancelLongPress);
 
     return () => {
       window.removeEventListener('pointerdown', handleWindowPointerDown, true);
       window.removeEventListener('pointerup', handleWindowPointerEnd, true);
       window.removeEventListener('pointercancel', handleWindowPointerEnd, true);
       window.removeEventListener('click', handleWindowClick, true);
+      window.removeEventListener('scroll', cancelLongPress, true);
+      window.removeEventListener('blur', cancelLongPress);
       cancelLongPress();
       clearGhostTimer();
     };
@@ -158,6 +167,7 @@ export const useChatContextTrigger = ({
       ).pointerType;
       if (
         nativePointerType === 'touch' ||
+        gestureRef.current !== undefined ||
         activeLongPressPointerRef.current !== undefined
       ) {
         event.preventDefault();
@@ -193,15 +203,12 @@ export const useChatContextTrigger = ({
 
   const handleRowPointerDown = useCallback(
     (chiave: ChiaveChat, event: ReactPointerEvent<HTMLElement>) => {
-      if (event.pointerType !== 'touch') return;
       if (
+        event.button !== 0 ||
+        event.isPrimary === false ||
         isDragActiveRef.current?.() ||
         event.currentTarget.closest(REORDERING_LIST_SELECTOR) !== null
       ) {
-        cancelLongPress();
-        return;
-      }
-      if (event.isPrimary === false) {
         cancelLongPress();
         return;
       }
@@ -212,28 +219,17 @@ export const useChatContextTrigger = ({
       const startY = event.clientY;
       const triggerEl = event.currentTarget;
 
-      gestureRef.current = {
-        pointerId,
-        startX,
-        startY,
-        chiave,
-        triggerEl,
-      };
+      gestureRef.current = { pointerId, startX, startY };
       timerRef.current = setTimeout(() => {
         timerRef.current = undefined;
         gestureRef.current = undefined;
-        if (isDragActiveRef.current?.()) return;
+        if (!triggerEl.isConnected || isDragActiveRef.current?.()) return;
         activeLongPressPointerRef.current = pointerId;
-        navigator.vibrate?.(10);
-        setOpenState({
-          chiave,
-          x: startX,
-          y: startY,
-          triggerEl,
-        });
+        if (event.pointerType === 'touch') navigator.vibrate?.(10);
+        onLongPress(chiave);
       }, LONG_PRESS_DELAY_MS);
     },
-    [cancelLongPress],
+    [cancelLongPress, onLongPress],
   );
 
   const handleRowPointerMove = useCallback(

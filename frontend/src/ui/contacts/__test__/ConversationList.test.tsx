@@ -1296,7 +1296,7 @@ describe('elenco delle Conversazioni', () => {
     expect(container.querySelector('.pinned-drag-handle')).toBeNull();
   });
 
-  it('apre il menu contestuale con pressione prolungata touch senza aprire la chat', () => {
+  it('seleziona la prima chat con pressione prolungata touch senza aprirla', () => {
     // Given
     vi.useFakeTimers();
     const carolId = parseTacitusId('3H3EY-7Q286-1QK7F-R48V1-R05ZKD');
@@ -1345,10 +1345,17 @@ describe('elenco delle Conversazioni', () => {
       });
       fireEvent.click(bobButton);
 
-      // Then: il menu contestuale è aperto e la conversazione NON è cambiata su Bob
+      // Then: il click sintetico non deseleziona la chat e non apre il menu
+      expect(screen.queryByRole('menu')).toBeNull();
       expect(
-        screen.getByRole('menu', { name: 'Azioni per Bob' }),
+        screen.getByRole('toolbar', { name: 'Azioni chat selezionate' }),
       ).toBeDefined();
+      expect(bobButton.getAttribute('aria-pressed')).toBe('true');
+      expect(
+        screen
+          .getByRole('button', { name: 'Carol, Online' })
+          .getAttribute('aria-pressed'),
+      ).toBe('false');
       expect(store.getState().conversazioni.idConversazioneAttiva).toBe(
         initialActiveId,
       );

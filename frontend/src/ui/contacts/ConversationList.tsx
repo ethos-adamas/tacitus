@@ -50,6 +50,8 @@ import {
   navigazioneMessaggioRichiesta,
   pannelloContattiAlternato,
   pannelloContattiImpostato,
+  selezioneChatAvviata,
+  selezioneChatChiusa,
 } from '../../application/store/navigazioneSlice';
 import {
   selectIdentitaBloccate,
@@ -85,7 +87,7 @@ import { CheckboxField } from '../kit/Fields';
 import ArchivedChatsRow from './ArchivedChatsRow';
 import ChatContextMenu from './ChatContextMenu';
 import { useChatSelection } from './useChatSelection';
-import { ChatSelection, ChatSelectionTrigger } from './ChatSelection';
+import { ChatSelection } from './ChatSelection';
 import { useMuteStatus } from './useMuteStatus';
 import { ChatPreview } from './ChatPreview';
 import { contactField } from './contactField';
@@ -95,6 +97,9 @@ import { useChatContextTrigger } from './useChatContextTrigger';
 import { usePinnedChatDrag } from './usePinnedChatDrag';
 
 const MOBILE_MAX_WIDTH_PX = 720;
+
+const preventRowMenu = (event: ReactMouseEvent<HTMLButtonElement>) =>
+  event.preventDefault();
 
 const readIsMobileViewport = (): boolean =>
   typeof window !== 'undefined' && window.innerWidth <= MOBILE_MAX_WIDTH_PX;
@@ -214,7 +219,7 @@ const ConversationRow = memo(
           : fileInAttesa
             ? 'File da accettare'
             : undefined;
-    const { checked, toggle } = useChatSelection(chiave);
+    const { checked, handleSelectionKey, toggle } = useChatSelection(chiave);
     const select = () => onSelect(tacitusId);
     const handleContextMenu = (event: ReactMouseEvent<HTMLButtonElement>) =>
       onContextMenu(chiave, event);
@@ -232,13 +237,18 @@ const ConversationRow = memo(
         data-private
         data-chat-row={chiave}
         aria-pressed={checked}
+        aria-keyshortcuts="Control+Space"
+        onKeyDown={handleSelectionKey}
         aria-current={attiva ? 'true' : undefined}
         aria-label={`${accessibleName}, ${label}${fissata ? ', fissata' : ''}${silenziato ? ', silenziato' : ''}${offertaInAttesaLabel ? `, ${offertaInAttesaLabel.toLowerCase()}` : ''}${nonLetti > 0 ? `, ${nonLetti} non letti` : ''}`}
         title={`${accessibleName} · ${label}${fissata ? ' · fissata' : ''}${silenziato ? ' · silenziato' : ''}`}
         onClick={checked === undefined ? select : toggle}
-        onContextMenu={checked === undefined ? handleContextMenu : undefined}
+        onContextMenu={
+          checked === undefined ? handleContextMenu : preventRowMenu
+        }
         onPointerDown={checked === undefined ? handlePointerDown : undefined}
         onPointerMove={onRowPointerMove}
+        onPointerLeave={onRowPointerCancel}
         onPointerUp={onRowPointerUp}
         onPointerCancel={onRowPointerCancel}>
         <span
@@ -399,7 +409,7 @@ const GroupRow = memo(
       connection,
       'list',
     );
-    const { checked, toggle } = useChatSelection(chiave);
+    const { checked, handleSelectionKey, toggle } = useChatSelection(chiave);
     const select = () => onSelect(groupId);
     const handleContextMenu = (event: ReactMouseEvent<HTMLButtonElement>) =>
       onContextMenu(chiave, event);
@@ -417,13 +427,18 @@ const GroupRow = memo(
         data-private
         data-chat-row={chiave}
         aria-pressed={checked}
+        aria-keyshortcuts="Control+Space"
+        onKeyDown={handleSelectionKey}
         aria-current={attiva ? 'true' : undefined}
         aria-label={`${nome}, ${label}${fissata ? ', fissata' : ''}${silenziato ? ', silenziato' : ''}${callActiveSuffix}${nonLetti > 0 ? `, ${nonLetti} non letti` : ''}`}
         title={`${nome} · ${label}${fissata ? ' · fissata' : ''}${silenziato ? ' · silenziato' : ''}${callActiveSuffix}`}
         onClick={checked === undefined ? select : toggle}
-        onContextMenu={checked === undefined ? handleContextMenu : undefined}
+        onContextMenu={
+          checked === undefined ? handleContextMenu : preventRowMenu
+        }
         onPointerDown={checked === undefined ? handlePointerDown : undefined}
         onPointerMove={onRowPointerMove}
+        onPointerLeave={onRowPointerCancel}
         onPointerUp={onRowPointerUp}
         onPointerCancel={onRowPointerCancel}>
         <span
@@ -802,6 +817,10 @@ const ConversationList = () => {
 
   const isDraggingRef = useRef<() => boolean>(() => false);
   const isDragActive = useCallback(() => isDraggingRef.current(), []);
+  const startSelection = useCallback(
+    (key: ChiaveChat) => dispatch(selezioneChatAvviata(key)),
+    [dispatch],
+  );
 
   const {
     activeTarget: contextMenuTarget,
@@ -812,7 +831,13 @@ const ConversationList = () => {
     handleRowPointerDown,
     handleRowPointerMove,
     handleRowPointerUp,
-  } = useChatContextTrigger({ archiviate, fissate, isDragActive, recenti });
+  } = useChatContextTrigger({
+    archiviate,
+    fissate,
+    isDragActive,
+    onLongPress: startSelection,
+    recenti,
+  });
 
   const {
     announcement,
@@ -936,6 +961,11 @@ const ConversationList = () => {
 
   useEffect(() => {
     const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.defaultPrevented) return;
+      if (selecting && event.key === 'Escape') {
+        dispatch(selezioneChatChiusa());
+        return;
+      }
       if (
         (event.ctrlKey || event.metaKey) &&
         !event.altKey &&
@@ -947,7 +977,7 @@ const ConversationList = () => {
     };
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [openGlobalSearch]);
+  }, [dispatch, openGlobalSearch, selecting]);
 
   const linkContextRef = useRef({
     allChats,
@@ -1108,7 +1138,6 @@ const ConversationList = () => {
                 <ArrowLeft size={20} aria-hidden="true" />
               </Button>
               <h1>Chat archiviate</h1>
-              <ChatSelectionTrigger />
             </div>
           )}
           <div className="archived-settings-bar">
@@ -1153,9 +1182,6 @@ const ConversationList = () => {
           ) : (
             <div className="panel-title">
               <h1>Conversazioni</h1>
-              {!collapsed && (fissate.length > 0 || recenti.length > 0) && (
-                <ChatSelectionTrigger />
-              )}
               <Button
                 variant="ghost"
                 className="sidebar-toggle icon-button"

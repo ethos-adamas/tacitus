@@ -68,6 +68,13 @@ const renderList = () => {
   return store;
 };
 
+const selectBob = () => {
+  expect(screen.queryByRole('button', { name: 'Seleziona chat' })).toBeNull();
+  const first = screen.getByRole('button', { name: /Bob/ });
+  fireEvent.keyDown(first, { key: ' ', code: 'Space', ctrlKey: true });
+  expect(first.getAttribute('aria-pressed')).toBe('true');
+};
+
 afterEach(() => {
   cleanup();
   vi.useRealTimers();
@@ -110,8 +117,7 @@ it('archivia e ripristina in un passaggio chat recenti e fissate senza aprirle',
   });
 
   // When
-  fireEvent.click(screen.getByRole('button', { name: 'Seleziona chat' }));
-  fireEvent.click(screen.getByRole('button', { name: /Bob/ }));
+  selectBob();
   fireEvent.click(screen.getByRole('button', { name: /Carol/ }));
   expect(store.getState().conversazioni.idConversazioneAttiva).toBeUndefined();
   fireEvent.click(screen.getByRole('button', { name: 'Archivia selezionate' }));
@@ -123,8 +129,7 @@ it('archivia e ripristina in un passaggio chat recenti e fissate senza aprirle',
   ]);
   expect(store.getState().chatFissate.ordine).toEqual([]);
   fireEvent.click(screen.getByRole('button', { name: /Chat archiviate/ }));
-  fireEvent.click(screen.getByRole('button', { name: 'Seleziona chat' }));
-  fireEvent.click(screen.getByRole('button', { name: /Bob/ }));
+  selectBob();
   fireEvent.click(screen.getByRole('button', { name: /Carol/ }));
   fireEvent.click(
     screen.getByRole('button', { name: "Rimuovi selezionate dall'archivio" }),
@@ -136,8 +141,7 @@ it('silenzia le chat selezionate e rimuove il simbolo alla scadenza senza altre 
   // Given
   vi.useFakeTimers();
   const store = renderList();
-  fireEvent.click(screen.getByRole('button', { name: 'Seleziona chat' }));
-  fireEvent.click(screen.getByRole('button', { name: /Bob/ }));
+  selectBob();
   fireEvent.click(screen.getByRole('button', { name: /Carol/ }));
 
   // When
@@ -198,8 +202,7 @@ it('chiede conferma ed elimina la cronologia selezionata senza rimuovere i conta
     );
   });
   const unselected = store.getState().conversazioni.perContatto[carol];
-  fireEvent.click(screen.getByRole('button', { name: 'Seleziona chat' }));
-  fireEvent.click(screen.getByRole('button', { name: /Bob/ }));
+  selectBob();
   fireEvent.click(screen.getByRole('button', { name: /Studio/ }));
   fireEvent.click(screen.getByRole('button', { name: 'Elimina cronologie' }));
   expect(screen.getByRole('alertdialog').textContent).toContain('2 chat');
@@ -245,8 +248,7 @@ it('preserva la cronologia se ci sono invii ancora in attesa', async () => {
       }),
     );
   });
-  fireEvent.click(screen.getByRole('button', { name: 'Seleziona chat' }));
-  fireEvent.click(screen.getByRole('button', { name: /Bob/ }));
+  selectBob();
 
   // When
   fireEvent.click(screen.getByRole('button', { name: 'Elimina cronologie' }));

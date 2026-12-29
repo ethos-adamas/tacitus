@@ -271,9 +271,10 @@ describe('ChatContextMenu', () => {
       fissata: false,
     };
 
+    const onLongPress = vi.fn();
     const TriggerHarness = () => {
       const { activeTarget, closeMenu, handleRowContextMenu } =
-        useChatContextTrigger({ fissate: [], recenti: [bobVoce] });
+        useChatContextTrigger({ fissate: [], recenti: [bobVoce], onLongPress });
       const onContextMenu = (event: ReactMouseEvent<HTMLButtonElement>) =>
         handleRowContextMenu(bobKey, event);
       return (
@@ -310,6 +311,7 @@ describe('ChatContextMenu', () => {
 
     // Then: ancorato a (rect.left + 24, rect.bottom) = (44px, 240px), non (12px, 12px)
     const menu = screen.getByRole('menu', { name: 'Azioni per Bob' });
+    expect(onLongPress).not.toHaveBeenCalled();
     expect(menu.style.left).toBe('44px');
     expect(menu.style.top).toBe('240px');
   });

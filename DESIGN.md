@@ -329,6 +329,8 @@ Fields use the input surface, a 1px line border, 12px corners and the reading fo
 
 Contact rows are 60px desktop and 64px phone, with 40/44px field-coloured avatars, a single-line name and status, and an unread pill on the right. Contacts with a local-only nickname show a quiet monochrome Lucide `PenLine` icon (`.contact-renamed-icon`) beside the truncated single-line name while keeping the original nickname discoverable via tooltip and global search, without changing row height across any theme. Selection fills the row with the selection tone. Offline and reactivation-required rows dim their avatar to 45%. Intents and blocked identities use a dashed empty avatar.
 
+A long press on a chat row starts multiple selection and selects that chat. Scrolling, dragging or cancelling the pointer cancels the gesture. Keep the ordinary click for opening a chat and the right click for its menu. Keyboard users can start selection with `Ctrl+Space` and leave with `Esc`.
+
 The settings footer opens the release notes and shows the version with its *Novità* or *Letto* badge. The GitHub link stays in the app header.
 
 ### Conversation band
