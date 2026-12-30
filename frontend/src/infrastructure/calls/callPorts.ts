@@ -321,7 +321,6 @@ export type PeerSession = {
   trackCleanups: Map<MediaStreamTrack, () => void>;
   cameraSender?: RTCRtpSender;
   screenSender?: RTCRtpSender;
-  cameraBitrateCapped: boolean;
   localTracksAttached: boolean;
   installedSenderEpochCounter?: number;
   acceptInProgress?: boolean;

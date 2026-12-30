@@ -50,6 +50,7 @@ import {
   flushPendingRemoteIce,
   hintPeerVideoCodecFromSdp,
   stopStreamTracks,
+  syncAdaptiveCameraBitrateForPeer,
   type PeerTransportCallbacks,
 } from './peerMediaTransport';
 import { initLocalSFrame } from './sframeKeyCoordinator';
@@ -797,6 +798,7 @@ export const createDirectCallFlow = (
               needsReneg = needsReneg || screenReneg;
             }
           }
+          await syncAdaptiveCameraBitrateForPeer(ctx, peer);
           if (needsReneg) {
             await mediaNegotiation.send1to1RenegotiationOfferInternal(peer);
           } else {

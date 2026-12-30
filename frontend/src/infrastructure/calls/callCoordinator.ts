@@ -5,9 +5,15 @@ import { collectCallDiagnostics } from './callDiagnostics';
 import {
   clearIncomingTimeout,
   createCallRuntimeContext,
+  enqueueMediaToggleOp,
   type CallCoordinator,
   type CallCoordinatorDeps,
 } from './callPorts';
+import {
+  isMobileCallDevice,
+  observeRemoteScreen,
+  syncVideoCapture,
+} from './callVideoProfile';
 import { createDirectCallFlow } from './directCallFlow';
 import { createDirectCallMediaNegotiation } from './directCallMediaNegotiation';
 import { createGroupCallMesh } from './groupCallMesh';
@@ -17,6 +23,7 @@ import { createLocalMediaStreams } from './localMediaStreams';
 import {
   cleanupActiveCallResources,
   sendGroupSignalEncrypted,
+  syncAdaptiveCameraBitrateAllPeers,
   type PeerTransportCallbacks,
 } from './peerMediaTransport';
 import { createSFrameKeyCoordinator } from './sframeKeyCoordinator';
@@ -52,7 +59,18 @@ export type {
 export const createCallCoordinator = (
   deps: CallCoordinatorDeps,
 ): CallCoordinator => {
-  const ctx = createCallRuntimeContext(deps);
+  const ctx = createCallRuntimeContext({
+    ...deps,
+    stateSink: observeRemoteScreen(deps.stateSink, () => {
+      if (!isMobileCallDevice()) return;
+      void enqueueMediaToggleOp(ctx, async generation => {
+        await syncVideoCapture(ctx);
+        if (generation === ctx.callGeneration) {
+          await syncAdaptiveCameraBitrateAllPeers(ctx);
+        }
+      });
+    }),
+  });
 
   const sframeKeys = createSFrameKeyCoordinator(
     ctx,

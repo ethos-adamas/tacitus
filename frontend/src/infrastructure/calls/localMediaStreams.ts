@@ -9,6 +9,7 @@ import {
   type PeerSession,
 } from './callPorts';
 import { extractErrorName, isRecord } from './callSignals';
+import { isMobileCallDevice, syncVideoCapture } from './callVideoProfile';
 import {
   attachOrReplaceCameraTrackOnPeer,
   attachOrReplaceScreenTrackOnPeer,
@@ -43,16 +44,11 @@ const AUDIO_FALLBACK_ERRORS = new Set([
   'TrackStartError',
 ]);
 
-const isCoarsePointerDevice = (): boolean =>
-  typeof window !== 'undefined' &&
-  typeof window.matchMedia === 'function' &&
-  window.matchMedia('(pointer: coarse)').matches;
-
 const buildSoftVideoConstraints = (): MediaTrackConstraints => ({
   width: { ideal: 1280 },
   height: { ideal: 720 },
   frameRate: { ideal: 30 },
-  ...(isCoarsePointerDevice() ? { facingMode: { ideal: 'user' } } : {}),
+  ...(isMobileCallDevice() ? { facingMode: { ideal: 'user' } } : {}),
 });
 
 const hasExactDeviceId = (
@@ -246,6 +242,9 @@ export const createLocalMediaStreams = (
     track: MediaStreamTrack,
     stream: MediaStream,
   ): Promise<void> => {
+    const startGeneration = ctx.callGeneration;
+    await syncVideoCapture(ctx);
+    if (startGeneration !== ctx.callGeneration) return;
     const active = ctx.stateSink.getState().chiamataAttiva;
     if (!active) return;
 
@@ -353,6 +352,7 @@ export const createLocalMediaStreams = (
     }
 
     ctx.stateSink.updateLocalMedia({ videoLocale: false });
+    await syncVideoCapture(ctx);
     await syncAdaptiveCameraBitrateAllPeers(ctx);
     notifyStreamsChanged(ctx);
     callbacks.broadcastSiblingCallState();
@@ -394,6 +394,7 @@ export const createLocalMediaStreams = (
     }
 
     ctx.stateSink.updateLocalMedia({ condivisioneSchermoLocale: false });
+    await syncVideoCapture(ctx);
     await syncAdaptiveCameraBitrateAllPeers(ctx);
     notifyStreamsChanged(ctx);
     callbacks.broadcastSiblingCallState();
@@ -745,6 +746,8 @@ export const createLocalMediaStreams = (
       }
 
       ctx.localStream.addTrack(nextTrack);
+      await syncVideoCapture(ctx);
+      if (generation !== ctx.callGeneration || !ctx.localStream) return;
       for (const peer of Array.from(ctx.peers.values())) {
         try {
           const needsReneg = await attachOrReplaceCameraTrackOnPeer(

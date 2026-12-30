@@ -1,5 +1,6 @@
 import type { CallRuntimeContext, PeerSession } from './callPorts';
 import type { DualVideoSignalMetadata } from './callSignals';
+import { syncVideoEncoding } from './callVideoProfile';
 import type { SFrameMediaKind } from './sframeCodec';
 import {
   attachSFrameToReceiver,
@@ -7,10 +8,6 @@ import {
   downgradePeerToDtlsOnly,
   syncActiveModalitaE2ee,
 } from './sframeKeyCoordinator';
-
-const DUAL_STREAM_GROUP_CAMERA_MAX_BITRATE = 250_000;
-const DUAL_STREAM_GROUP_CAMERA_SCALE_DOWN_BY = 2;
-const DUAL_STREAM_GROUP_CAMERA_MAX_FRAMERATE = 15;
 
 export const isActiveTransceiver = (t: RTCRtpTransceiver): boolean =>
   t.direction !== 'stopped' && t.currentDirection !== 'stopped';
@@ -591,54 +588,7 @@ export const clearScreenTrackOnPeer = async (
   }
 };
 
-export const syncAdaptiveCameraBitrateForPeer = async (
-  ctx: CallRuntimeContext,
-  peer: PeerSession,
-): Promise<void> => {
-  const sender = peer.cameraSender;
-  if (
-    !sender ||
-    typeof sender.getParameters !== 'function' ||
-    typeof sender.setParameters !== 'function'
-  ) {
-    return;
-  }
-  const active = ctx.stateSink.getState().chiamataAttiva;
-  const shouldCap =
-    active !== undefined &&
-    active.scopeKind === 'gruppo' &&
-    ctx.peers.size > 2 &&
-    active.videoLocale &&
-    active.condivisioneSchermoLocale === true;
-
-  if (!shouldCap && !peer.cameraBitrateCapped) {
-    return;
-  }
-
-  try {
-    const params = sender.getParameters();
-    const encodings =
-      params.encodings && params.encodings.length > 0
-        ? params.encodings.map(enc => ({ ...enc }))
-        : [{}];
-    if (shouldCap) {
-      encodings[0] = {
-        ...encodings[0],
-        maxBitrate: DUAL_STREAM_GROUP_CAMERA_MAX_BITRATE,
-        scaleResolutionDownBy: DUAL_STREAM_GROUP_CAMERA_SCALE_DOWN_BY,
-        maxFramerate: DUAL_STREAM_GROUP_CAMERA_MAX_FRAMERATE,
-      };
-    } else {
-      delete encodings[0].maxBitrate;
-      delete encodings[0].maxFramerate;
-      encodings[0].scaleResolutionDownBy = 1;
-    }
-    await sender.setParameters({ ...params, encodings });
-    peer.cameraBitrateCapped = shouldCap;
-  } catch {
-    // Ignore unsupported or read-only RTCRtpSender.setParameters in older/mock WebRTC shims.
-  }
-};
+export const syncAdaptiveCameraBitrateForPeer = syncVideoEncoding;
 
 export const syncAdaptiveCameraBitrateAllPeers = async (
   ctx: CallRuntimeContext,

@@ -568,7 +568,6 @@ export const createPeerSession = (
     attachedSFrameReceivers: new WeakSet<RTCRtpReceiver>(),
     boundRemoteTracks: new WeakSet<MediaStreamTrack>(),
     trackCleanups: new Map<MediaStreamTrack, () => void>(),
-    cameraBitrateCapped: false,
     localTracksAttached: false,
     ...(installedSenderEpochCounter !== undefined
       ? { installedSenderEpochCounter }
@@ -709,6 +708,7 @@ export const createPeerSession = (
       }
       clearPoliteIceFailedWatchdog(session);
       session.iceRestartCount = 0;
+      void syncAdaptiveCameraBitrateForPeer(ctx, session);
       ctx.stateSink.upsertParticipant({
         chiave: session.key,
         tacitusId: session.tacitusId,

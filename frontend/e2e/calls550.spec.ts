@@ -1,3 +1,4 @@
+import { instrument, captureProfile, rtc } from './callProbe550.js';
 import { test, expect, type Locator, type Page } from '@playwright/test';
 import { button, region, mediaArgs, videoCall } from './callSession550.js';
 test.use({ launchOptions: { args: mediaArgs } });
@@ -282,6 +283,77 @@ test('#11 · iPhone consente di alternare due direzioni, desktop mantiene tutti 
     },
     async (...pages) => {
       await Promise.all(pages.map(simulateCameras));
+    },
+  );
+});
+
+test('#14 · chi riceve una condivisione mantiene la sua webcam e recupera il profilo iniziale', async ({
+  browser,
+}) => {
+  // Given a sharing peer on desktop and a phone publishing its camera.
+  await videoCall(
+    browser,
+    async (mobile, desktop) => {
+      await expect
+        .poll(async () => (await captureProfile(mobile)).length)
+        .toBe(1);
+      const initial = await captureProfile(mobile);
+      // When the desktop shares and the phone receives the extra feed.
+      await button(desktop, 'Condividi schermo').click();
+      await expect(region(mobile).locator('video')).toHaveCount(3);
+      await expect
+        .poll(
+          async () =>
+            (await rtc(mobile, 'inbound-rtp')).filter(v => v.frames > 5).length,
+          { timeout: 10_000 },
+        )
+        .toBe(2);
+      const active = await captureProfile(mobile);
+      await button(desktop, 'Interrompi condivisione schermo').click();
+      // Then the phone kept its camera, reduced its load, and restored the original settings.
+      await expect(region(mobile).locator('video')).toHaveCount(2);
+      await expect.poll(() => captureProfile(mobile)).toEqual(initial);
+      expect(active.map(track => track.source)).toEqual(['camera']);
+      expect(active[0].width * active[0].height * active[0].fps).toBeLessThan(
+        initial[0].width * initial[0].height * initial[0].fps,
+      );
+    },
+    async (...pages) => {
+      await Promise.all(pages.map(instrument));
+    },
+  );
+});
+
+test('#14 · la fotocamera riattivata a condivisione in corso resta nel profilo ridotto', async ({
+  browser,
+}) => {
+  // Given an active phone camera, switch it off before sharing.
+  await videoCall(
+    browser,
+    async (mobile, desktop) => {
+      await expect
+        .poll(async () => (await captureProfile(mobile)).length)
+        .toBe(1);
+      const before = await captureProfile(mobile);
+      await button(mobile, 'Disattiva fotocamera').tap();
+      // When the phone shares and turns its camera back on.
+      await button(mobile, 'Condividi schermo').tap();
+      await button(mobile, 'Interrompi condivisione schermo').waitFor();
+      await button(mobile, 'Attiva fotocamera').tap();
+      await expect(region(desktop).locator('video')).toHaveCount(3);
+      await expect
+        .poll(async () => (await captureProfile(mobile)).length)
+        .toBe(2);
+      const active = await captureProfile(mobile);
+      await button(mobile, 'Interrompi condivisione schermo').tap();
+      // Then both sources work within budget and the camera returns to its initial profile.
+      await expect.poll(() => captureProfile(mobile)).toEqual(before);
+      expect(
+        active.reduce((sum, v) => sum + (v.width * v.height * v.fps) / 1e6, 0),
+      ).toBeLessThan(60);
+    },
+    async (...pages) => {
+      await Promise.all(pages.map(instrument));
     },
   );
 });
