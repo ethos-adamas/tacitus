@@ -20,6 +20,7 @@ export type AttachmentCheckpoint = AttachmentTarget & {
   manifest: AttachmentManifest;
   stored?: boolean;
   announced?: boolean;
+  replica?: true;
   groupAudience?: string;
 };
 
@@ -63,6 +64,7 @@ export const parseCheckpoint = (
     next: item.next,
     ...(item.stored === true ? { stored: true } : {}),
     ...(item.announced === true ? { announced: true } : {}),
+    ...(item.replica === true && !item.upload ? { replica: true } : {}),
     ...(item.groupAudience !== undefined
       ? { groupAudience: string(item.groupAudience) }
       : {}),

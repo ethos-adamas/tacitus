@@ -22,9 +22,17 @@ export type IncomingAttachment = AttachmentTarget & {
   manifest: AttachmentManifest;
   creatoIl: number;
   notify: boolean;
+  replica?: true;
 };
 
 export type AttachmentInbox = Readonly<{
+  // Only available while publishing a completed transfer. Its keys must
+  // never travel through a Redux action or the replicated history log.
+  attachmentForSync?: (
+    scopeId: string,
+    id: string,
+  ) => AttachmentManifest | undefined;
+  isDownloading?: (scopeId: string, id: string) => boolean;
   riceviAllegato: (input: IncomingAttachment) => Promise<void>;
   controlloAllegato: (
     peer: TacitusId,

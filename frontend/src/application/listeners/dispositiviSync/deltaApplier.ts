@@ -3,7 +3,15 @@ import { fotoProfiloRicevuta } from '../../store/fotoProfiloSlice';
 import { profiloVisibile } from '../../identity/fotoProfilo';
 import { inviaFotoAlDispositivo } from './fotoProfiloSync';
 import { receiveGifLibrary } from './gifSync';
+import { receiveAlbumCopy } from './albumRecovery';
+import { attachmentForDelta, receiveDeltaAttachment } from './attachmentSync';
+import { attachmentSize } from '../../../infrastructure/messaging/attachmentManifest';
+import { MAX_SYNC_BLOB_PLAINTEXT_BYTES } from '../../../infrastructure/media/syncBlobClient';
 import { isAnyOf, type UnknownAction } from '@reduxjs/toolkit';
+import {
+  unisciPreferenzeAlbum,
+  type AggiornamentiAlbum,
+} from '../../../domain/album';
 import {
   parseGroupId,
   type GroupId,
@@ -523,15 +531,24 @@ const buildLocalSyncOperation = (
     ) {
       return undefined;
     }
+    const key = consensoFotoCambiato.match(action)
+      ? action.payload.tacitusId
+      : 'abilitate';
     const aggiornatoIl = Math.max(
       ctx.ports.clock(),
       ctx.getLastPreferencesUpdatedAt() + 1,
+      (nextAlbum.aggiornamenti?.[key] ?? 0) + 1,
     );
     ctx.setLastPreferencesUpdatedAt(aggiornatoIl);
     return {
       kind: 'preferenze.aggiorna',
-      albumAbilitate: nextAlbum.abilitate,
-      consensoFotoContatti: { ...nextAlbum.contatti },
+      ...(consensoFotoCambiato.match(action)
+        ? {
+            consensoFotoContatti: {
+              [action.payload.tacitusId]: action.payload.consenso,
+            },
+          }
+        : { albumAbilitate: nextAlbum.abilitate }),
       aggiornatoIl,
     };
   }
@@ -647,6 +664,7 @@ export const handleLocalSyncableEvent = async (
         )
       : undefined;
   if (!latest) return;
+  const attachment = attachmentForDelta(ctx.ports.attachmentInbox, op);
   for (const peer of getAllSiblingDevices(nextState)) {
     await ctx.enqueuePeerTask(peer.deviceId, async () => {
       await sendEncryptedOrAccountEnvelope(
@@ -656,11 +674,18 @@ export const handleLocalSyncableEvent = async (
         {
           kind: 'sync.delta',
           entries: [latest],
+          ...(attachment && { attachment }),
         },
       );
     });
   }
-  announceMessageMediaIfPresent(nextState, op);
+  // Keep the legacy blob for older clients. Large copies already have their
+  // original blocks and can still be requested explicitly by legacy peers.
+  if (
+    !attachment ||
+    attachmentSize(attachment) <= MAX_SYNC_BLOB_PLAINTEXT_BYTES
+  )
+    announceMessageMediaIfPresent(nextState, op);
 };
 
 const applyRemotePreferences = (
@@ -670,12 +695,22 @@ const applyRemotePreferences = (
   prefs: {
     albumAbilitate?: boolean;
     consensoFotoContatti?: Record<TacitusId, 'ask' | 'allow' | 'block'>;
+    aggiornamentiAlbum?: AggiornamentiAlbum;
     tema?: 'system' | 'light' | 'dark' | 'retro' | 'evangelion';
     suonoNotifiche?: boolean;
     rimuoviArchivioSuMessaggio?: boolean;
     aggiornatoIl?: number;
   },
 ): void => {
+  if (
+    state.album &&
+    (prefs.albumAbilitate !== undefined ||
+      prefs.consensoFotoContatti !== undefined)
+  ) {
+    const merged = unisciPreferenzeAlbum(state.album.preferenze, prefs);
+    if (merged !== state.album.preferenze)
+      dispatch(preferenzeAlbumCaricate(merged));
+  }
   if (
     prefs.aggiornatoIl !== undefined &&
     prefs.aggiornatoIl <= ctx.getLastPreferencesUpdatedAt()
@@ -684,23 +719,6 @@ const applyRemotePreferences = (
   }
   if (prefs.aggiornatoIl !== undefined) {
     ctx.setLastPreferencesUpdatedAt(prefs.aggiornatoIl);
-  }
-  if (
-    state.album &&
-    (prefs.albumAbilitate !== undefined ||
-      prefs.consensoFotoContatti !== undefined)
-  ) {
-    dispatch(
-      preferenzeAlbumCaricate({
-        abilitate: prefs.albumAbilitate ?? state.album.preferenze.abilitate,
-        contatti: prefs.consensoFotoContatti
-          ? {
-              ...state.album.preferenze.contatti,
-              ...prefs.consensoFotoContatti,
-            }
-          : state.album.preferenze.contatti,
-      }),
-    );
   }
   if (prefs.tema !== undefined && state.tema) {
     const prefersDark =
@@ -817,6 +835,9 @@ export const handleDecryptedEnvelope = async (
       : undefined;
 
   switch (envelope.kind) {
+    case 'sync.album_copy':
+      await receiveAlbumCopy(ctx, state, envelope);
+      return;
     case 'sync.asset_blob':
     case 'sync.asset_request':
     case 'sync.asset_check':
@@ -951,6 +972,7 @@ export const handleDecryptedEnvelope = async (
         applyRemotePreferences(ctx, dispatch, getState() as RootState, {
           albumAbilitate: envelope.albumAbilitate,
           consensoFotoContatti: envelope.consensoFotoContatti,
+          aggiornamentiAlbum: envelope.aggiornamentiAlbum,
           tema: envelope.tema,
           suonoNotifiche: envelope.suonoNotifiche,
           aggiornatoIl: envelope.aggiornatoIl,
@@ -1320,7 +1342,12 @@ export const handleDecryptedEnvelope = async (
         nowMs,
       );
       const { nuoviEventi } = merged;
-      if (nuoviEventi.length === 0) return;
+      if (nuoviEventi.length === 0)
+        return receiveDeltaAttachment(
+          ctx.ports.attachmentInbox,
+          ownId,
+          envelope,
+        );
 
       dispatch(
         deltaSyncRemotoApplicato({
@@ -1698,6 +1725,17 @@ export const handleDecryptedEnvelope = async (
       for (const groupId of recoveredGroups) {
         dispatch(gruppoRecuperatoDaSync(groupId));
       }
+      await receiveDeltaAttachment(ctx.ports.attachmentInbox, ownId, envelope);
+      if (
+        nuoviEventi.some(
+          ({ op }) =>
+            (op.kind === 'messaggio.contatto' ||
+              op.kind === 'messaggio.gruppo' ||
+              op.kind === 'messaggio.salvato') &&
+            (op.messaggio.album || op.messaggio.file),
+        )
+      )
+        ctx.media?.retryMissingAlbums();
       return;
     }
   }

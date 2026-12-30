@@ -1,4 +1,8 @@
 import { unisciMessaggiFissati } from '../../../domain/conversazioni';
+import {
+  parseAggiornamentiAlbum,
+  type AggiornamentiAlbum,
+} from '../../../domain/album';
 import { parseGifLibrary, type GifLibrary } from '../../../domain/gif';
 import type { FotoProfilo } from '../../../domain/fotoProfilo';
 import {
@@ -72,6 +76,10 @@ import {
 } from '../../../infrastructure/encoding/base64Url';
 import type { SyncedAssetKind as ChatAssetKind } from '../../../infrastructure/media/assetSyncBridge';
 import {
+  parseAttachmentManifest,
+  type AttachmentManifest,
+} from '../../../infrastructure/messaging/attachmentManifest';
+import {
   HYBRID_PUBLIC_KEY_BYTES,
   HYBRID_SIGNATURE_BYTES,
 } from '../../../infrastructure/protocol/protocolAdapter';
@@ -107,7 +115,11 @@ export type DeviceSyncEnvelope =
     }
   | { kind: 'sync.asset_status'; requestId: string; available: boolean }
   | { kind: 'sync.vector'; vector: VettoreStatoSync; savedOrigins?: string }
-  | { kind: 'sync.delta'; entries: EventoLogSync[] }
+  | {
+      kind: 'sync.delta';
+      entries: EventoLogSync[];
+      attachment?: AttachmentManifest;
+    }
   | { kind: 'sync.snapshot_request' }
   | { kind: 'sync.gif_library'; library: GifLibrary; request: boolean }
   | { kind: 'sync.snapshot_profile'; ownerId: TacitusId; foto: FotoProfilo }
@@ -135,6 +147,7 @@ export type DeviceSyncEnvelope =
       kind: 'sync.snapshot_preferences';
       albumAbilitate: boolean;
       consensoFotoContatti: Record<TacitusId, ConsensoFoto>;
+      aggiornamentiAlbum?: AggiornamentiAlbum;
       tema?: SceltaTema;
       suonoNotifiche?: boolean;
       aggiornatoIl?: number;
@@ -172,6 +185,11 @@ export type DeviceSyncEnvelope =
       messaggi: Messaggio[];
       messaggiFissati?: MessaggioFissato[];
       origini?: OrigineNota[];
+    }
+  | {
+      kind: 'sync.album_copy';
+      scopeId: TacitusId | GroupId;
+      attachment: AttachmentManifest;
     }
   | {
       kind: 'sync.asset_blob';
@@ -1172,7 +1190,40 @@ export const parseDecryptedEnvelope = (
         if (!parsed) return undefined;
         entries.push(parsed);
       }
-      return { kind: 'sync.delta', entries };
+      if (value.attachment === undefined)
+        return { kind: 'sync.delta', entries };
+      const op = entries[0]?.op;
+      if (
+        entries.length !== 1 ||
+        (op.kind !== 'messaggio.contatto' && op.kind !== 'messaggio.gruppo')
+      )
+        return;
+      try {
+        const attachment = parseAttachmentManifest(value.attachment);
+        const { id, album, file } = op.messaggio;
+        if (id !== attachment.id || attachment.caption !== '') return;
+        if (attachment.file) {
+          if (
+            album ||
+            !file ||
+            file.id !== id ||
+            file.name !== attachment.file.name ||
+            file.kind !== attachment.file.kind ||
+            file.reaction !== attachment.file.reaction ||
+            file.size !== attachment.file.size ||
+            file.mimeType !== attachment.file.mimeType
+          )
+            return;
+        } else if (
+          file ||
+          album?.id !== id ||
+          album.count !== attachment.sizes.length
+        )
+          return;
+        return { kind: 'sync.delta', entries, attachment };
+      } catch {
+        return;
+      }
     }
     case 'sync.snapshot_request':
       return { kind: 'sync.snapshot_request' };
@@ -1244,6 +1295,10 @@ export const parseDecryptedEnvelope = (
     }
     case 'sync.snapshot_preferences': {
       if (typeof value.albumAbilitate !== 'boolean') return undefined;
+      const aggiornamentiAlbum = parseAggiornamentiAlbum(
+        value.aggiornamentiAlbum,
+      );
+      if (value.aggiornamentiAlbum !== undefined && !aggiornamentiAlbum) return;
       const consensoFotoContatti = parseConsensoFotoMap(
         value.consensoFotoContatti ?? {},
       );
@@ -1269,6 +1324,7 @@ export const parseDecryptedEnvelope = (
         kind: 'sync.snapshot_preferences',
         albumAbilitate: value.albumAbilitate,
         consensoFotoContatti,
+        ...(aggiornamentiAlbum && { aggiornamentiAlbum }),
         ...(tema !== undefined ? { tema } : {}),
         ...(value.suonoNotifiche !== undefined
           ? { suonoNotifiche: value.suonoNotifiche }
@@ -1433,6 +1489,18 @@ export const parseDecryptedEnvelope = (
         messaggi,
         ...(messaggiFissati !== undefined ? { messaggiFissati } : {}),
       };
+    }
+    case 'sync.album_copy': {
+      const scopeId =
+        tryParseTacitusId(value.scopeId) ?? tryParseGroupId(value.scopeId);
+      if (!scopeId) return;
+      try {
+        const attachment = parseAttachmentManifest(value.attachment);
+        if (attachment.file || attachment.caption !== '') return;
+        return { kind: value.kind, scopeId, attachment };
+      } catch {
+        return;
+      }
     }
     case 'sync.asset_blob': {
       if (!isSyncedAssetKind(value.assetKind)) return undefined;

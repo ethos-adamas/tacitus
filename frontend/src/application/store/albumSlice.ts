@@ -14,6 +14,7 @@ import {
   relayDisconnesso,
 } from './eventi';
 import { gruppoEliminatoLocalmente, gruppoStatoCambiato } from './gruppiSlice';
+import { operazioneSyncLocaleAccodata } from './dispositiviSlice';
 
 export type { ConsensoFoto, PreferenzeAlbum };
 export const invioAlbumRifiutato = createAction<TacitusId>(
@@ -140,6 +141,8 @@ const albumSlice = createSlice({
       { payload }: PayloadAction<TacitusId>,
     ) => {
       delete state.preferenze.contatti[payload];
+      if (state.preferenze.aggiornamenti)
+        delete state.preferenze.aggiornamenti[payload];
       delete state.anteprime[payload];
       delete state.offerte[payload];
       delete state.offerteFile[payload];
@@ -152,6 +155,16 @@ const albumSlice = createSlice({
       if (state.sospesi) delete state.sospesi[groupId];
     };
     builder
+      .addCase(operazioneSyncLocaleAccodata, (state, { payload: { op } }) => {
+        if (op.kind !== 'preferenze.aggiorna') return;
+        const updates = (state.preferenze.aggiornamenti ??= {});
+        if (op.albumAbilitate !== undefined)
+          updates.abilitate = op.aggiornatoIl;
+        for (const key of Object.keys(
+          op.consensoFotoContatti ?? {},
+        ) as TacitusId[])
+          updates[key] = op.aggiornatoIl;
+      })
       .addCase(contattoRimosso, removeContact)
       .addCase(contattoBloccato, removeContact)
       .addCase(gruppoEliminatoLocalmente, (state, { payload }) => {

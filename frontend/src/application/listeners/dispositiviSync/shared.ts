@@ -55,6 +55,13 @@ export type AssetSyncEnvelope = Extract<
 >;
 
 export type MediaSyncCoordinatorHandle = AssetSyncRequester & {
+  resumeAlbumCopies: () => void;
+  retryMissingAlbums: (manual?: boolean) => void;
+  albumStored: (
+    scopeId: string,
+    assetId: string,
+    kind: 'album' | 'file',
+  ) => void;
   scheduleGifSync: (scopeId: string, digest: string) => void;
   queueOfflineGif: (scopeId: string, digest: string) => Promise<boolean>;
   scheduleMissingMediaCheck: (
@@ -272,6 +279,10 @@ const submitSyncDelta = (
   if (utf8ByteLength(encrypted) > MAX_ENCRYPTED_BYTES) return false;
   if (
     envelope.kind === 'sync.gif_library' ||
+    envelope.kind === 'sync.album_copy' ||
+    (envelope.kind === 'sync.asset_request' &&
+      envelope.assetKind === 'album') ||
+    (envelope.kind === 'sync.delta' && envelope.attachment) ||
     ('assetKind' in envelope && envelope.assetKind === 'gif')
   ) {
     const state = ctx.getLatestState();
@@ -343,13 +354,12 @@ export const sendEncryptedOrAccountEnvelope = async (
   envelope: DeviceSyncEnvelope,
 ): Promise<boolean> => {
   if (state.connessioneRelay !== 'online') return false;
-  const offlineProfile =
-    (envelope.kind === 'sync.snapshot_profile' ||
-      envelope.kind === 'sync.gif_library') &&
-    state.dispositivi.dispositivi.some(
-      d => d.deviceId === targetDeviceId && !d.online,
-    );
-  if (!offlineProfile && getPeerSyncKey(targetDeviceId)) {
+  // A stale live session key cannot be recovered after the remote device
+  // restarts. All queued deltas use the per-account envelope.
+  const offline = state.dispositivi.dispositivi.some(
+    d => d.deviceId === targetDeviceId && !d.online,
+  );
+  if (!offline && getPeerSyncKey(targetDeviceId)) {
     return sendEncryptedEnvelope(ctx, targetDeviceId, envelope);
   }
   if (state.identitaLocale.stato !== 'pronta') return false;

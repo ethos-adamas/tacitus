@@ -14,6 +14,7 @@ import {
   type ApplicationPorts,
 } from '../runtime/applicationPorts';
 import { isAttachmentTransferError } from '../../infrastructure/media/attachmentTransport';
+import { MAX_SYNC_BLOB_PLAINTEXT_BYTES } from '../../infrastructure/media/syncBlobClient';
 import {
   ATTACHMENT_TTL_MS,
   attachmentSize,
@@ -35,6 +36,7 @@ import {
   ricezioneFotoCambiata,
 } from '../store/albumSlice';
 import {
+  assetSincronizzato,
   codaDrenata,
   contattoAssociato,
   contattoBloccato,
@@ -76,6 +78,7 @@ import {
 import type { StartListening } from '../store/listenerMiddleware';
 import type { AppStore, RootState } from '../store/rootReducer';
 import { createAttachmentDelivery } from './attachmentDelivery';
+import { attachmentConsent } from './attachmentConsent';
 import {
   browserAttachmentPort,
   type IncomingAttachment,
@@ -104,11 +107,8 @@ export const MAX_PENDING_BYTES = 128 * 1024 * 1024;
 
 const acceptedForDownload = (
   state: RootState,
-  job: Pick<IncomingAttachment, 'scope' | 'fromId' | 'manifest'>,
-): boolean =>
-  job.scope === 'gruppo' ||
-  !requiresMediaConsent(job.manifest.file) ||
-  state.album.preferenze.contatti[job.fromId] === 'allow';
+  job: IncomingAttachment | AttachmentCheckpoint,
+): boolean => attachmentConsent(state, job, job.manifest.file) === 'allow';
 
 export const createAttachmentTransfers = (
   store: Store,
@@ -145,30 +145,14 @@ export const createAttachmentTransfers = (
     if (state.identitaLocale.stato !== 'pronta') return false;
     const own = state.identitaLocale.identita.tacitusId;
     if (job.upload && job.fromId !== own) return false;
-    if (
-      !job.upload &&
-      job.fromId !== own &&
-      (!state.album.preferenze.abilitate ||
-        state.relazioni.blocchi[job.fromId] ||
-        state.album.preferenze.contatti[job.fromId] === 'block')
-    )
+    const consent = attachmentConsent(state, job, job.manifest.file);
+    if (consent === 'block' || (job.accepted && consent !== 'allow'))
       return false;
     if (job.scope === 'contatto') {
-      return Boolean(
-        state.relazioni.contatti[job.scopeId] &&
-        !state.relazioni.blocchi[job.scopeId] &&
-        (job.upload ||
-          (job.fromId === job.scopeId &&
-            (!job.accepted || acceptedForDownload(state, job)))),
-      );
+      if (job.scopeId === own) return !!job.replica && job.fromId === own;
+      return job.upload || !!job.replica || job.fromId === job.scopeId;
     }
-    const group = state.gruppi.perGruppo[job.scopeId];
-    const member = group?.membri[job.fromId];
-    const revoked = group?.revoche[job.fromId];
     return Boolean(
-      group?.stato === 'attivo' &&
-      member &&
-      (!revoked || revoked.epoca < member.epoca) &&
       attachmentSize(job.manifest) <= MAX_GROUP_FILE_BYTES &&
       (!job.upload || job.groupAudience === audience(state, job)),
     );
@@ -216,11 +200,31 @@ export const createAttachmentTransfers = (
   };
 
   const exists = (state: RootState, job: AttachmentCheckpoint) => {
+    if (
+      job.replica &&
+      job.scope === 'contatto' &&
+      state.identitaLocale.stato === 'pronta' &&
+      job.scopeId === state.identitaLocale.identita.tacitusId
+    )
+      return state.messaggiSalvati.dati.messaggi.some(
+        m => m.album?.id === job.manifest.id,
+      );
     const messages =
       job.scope === 'gruppo'
         ? state.gruppi.perGruppo[job.scopeId]?.messaggi
         : state.conversazioni.perContatto[job.scopeId]?.messaggi;
     return messages?.some(message => message.id === job.manifest.id);
+  };
+
+  const attachmentForSync = (scopeId: string, id: string) => {
+    const job = jobs.get(id)?.data;
+    if (job?.scopeId === scopeId && job.stored && !job.replica)
+      return job.manifest;
+  };
+
+  const isDownloading = (scopeId: string, id: string): boolean => {
+    const job = jobs.get(id)?.data;
+    return job?.scopeId === scopeId && !job.upload && job.accepted;
   };
 
   const hasCapacity = (bytes: number, includeStaging = true) => {
@@ -347,7 +351,11 @@ export const createAttachmentTransfers = (
       store.dispatch(action({ tacitusId: job.scopeId, messaggio: message }));
       if (task.notify) store.dispatch(notificaMessaggioRichiesta(job.scopeId));
     }
-    if (!job.upload && job.fromId !== own)
+    if (
+      !job.upload &&
+      job.fromId !== own &&
+      attachmentSize(manifest) <= MAX_SYNC_BLOB_PLAINTEXT_BYTES
+    )
       void io.announceLocalSyncedAsset(
         manifest.file ? 'file' : 'album',
         job.scopeId,
@@ -437,7 +445,20 @@ export const createAttachmentTransfers = (
       }
       signal.throwIfAborted();
       if (!admitted(store.getState(), job)) return remove(task, false);
-      if (!exists(store.getState(), job)) recordMessage(task);
+      if (exists(store.getState(), job)) {
+        // A history delta may already have mounted the gallery. Saving the
+        // bytes alone does not wake it, and replaying the message duplicates
+        // unread notifications.
+        store.dispatch(
+          assetSincronizzato({
+            assetKind: job.manifest.file ? 'file' : 'album',
+            scopeId: job.scopeId,
+            assetId: job.manifest.id,
+          }),
+        );
+      } else if (job.replica) {
+        return remove(task, false);
+      } else recordMessage(task);
       remove(task, true);
     } catch (reason) {
       if (!current(task)) {
@@ -719,17 +740,20 @@ export const createAttachmentTransfers = (
       upload: false,
       next: 0,
       accepted: acceptedForDownload(state, input),
+      ...(input.replica && { replica: true }),
     };
     if (jobs.has(manifest.id)) return;
-    if (exists(state, job) && (await io.hasLocalAttachment(identity, job)))
-      return;
+    const recorded = exists(state, job);
+    if (job.replica && !recorded) return;
+    if (recorded && (await io.hasLocalAttachment(identity, job))) return;
     if (generation !== epoch || jobs.has(manifest.id)) return;
     if (
       !admitted(store.getState(), job) ||
       job.expires <= ports.clock() ||
       !hasCapacity(attachmentSize(manifest))
     ) {
-      if (job.scope === 'contatto') sendConsent(store, job.scopeId, job, false);
+      if (!job.replica && job.scope === 'contatto')
+        sendConsent(store, job.scopeId, job, false);
       return;
     }
     const task: Transfer = {
@@ -742,7 +766,7 @@ export const createAttachmentTransfers = (
       await io.commitAttachment(identity, job);
       if (!current(task)) return;
       task.saving = false;
-      if (job.scope === 'contatto') {
+      if (!job.replica && job.scope === 'contatto') {
         if (job.accepted) sendConsent(store, job.scopeId, job, true);
         else if (input.notify)
           store.dispatch(notificaMessaggioRichiesta(job.scopeId));
@@ -768,7 +792,7 @@ export const createAttachmentTransfers = (
     if (!task || task.data.upload || task.data.scopeId !== peer) return false;
     closeOffer(task.data);
     if (!accepted || !admitted(store.getState(), task.data)) {
-      sendConsent(store, peer, task.data, false);
+      if (!task.data.replica) sendConsent(store, peer, task.data, false);
       remove(task, false);
       store.dispatch(
         consensoFotoCambiato({ tacitusId: peer, consenso: 'block' }),
@@ -969,7 +993,7 @@ export const createAttachmentTransfers = (
             try {
               await io.commitAttachment(requireIdentity(ports), job);
               if (!current(task)) continue;
-              sendConsent(store, job.scopeId, job, true);
+              if (!job.replica) sendConsent(store, job.scopeId, job, true);
               task.saving = false;
             } catch {
               if (current(task)) remove(task, false);
@@ -983,6 +1007,8 @@ export const createAttachmentTransfers = (
 
   return {
     registerListeners,
+    attachmentForSync,
+    isDownloading,
     riceviAllegato,
     controlloAllegato,
     usaAllegatiAsincroni,

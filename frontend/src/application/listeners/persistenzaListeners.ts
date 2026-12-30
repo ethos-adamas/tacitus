@@ -19,6 +19,7 @@ import {
 import type { GroupId } from '../../domain/gruppi';
 import {
   consensoFotoCambiato,
+  preferenzeAlbumCaricate,
   ricezioneFotoCambiata,
 } from '../store/albumSlice';
 import {
@@ -524,6 +525,7 @@ export const registerPersistenzaListeners = (
   startListening({
     matcher: isAnyOf(
       consensoFotoCambiato,
+      preferenzeAlbumCaricate,
       fotoProfiloAccodata,
       supportoFotoProfiloRicevuto,
       ricezioneFotoCambiata,

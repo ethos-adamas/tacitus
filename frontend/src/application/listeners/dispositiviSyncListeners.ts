@@ -27,11 +27,17 @@ import {
   type ApplicationPorts,
 } from '../runtime/applicationPorts';
 import {
+  consensoFotoCambiato,
+  preferenzeAlbumCaricate,
+  ricezioneFotoCambiata,
+} from '../store/albumSlice';
+import {
   presenzaDispositivoAggiornata,
   statoDispositiviAggiornato,
   statoDispositiviResettato,
 } from '../store/dispositiviSlice';
 import {
+  assetSincronizzato,
   codaDrenata,
   relayDisconnesso,
   sincronizzazioneManualeRichiesta,
@@ -72,7 +78,14 @@ export { parseDecryptedEnvelope };
 
 const requiresDeviceDirectory = (envelope: DeviceSyncEnvelope) =>
   envelope.kind === 'sync.gif_library' ||
-  ('assetKind' in envelope && envelope.assetKind === 'gif');
+  envelope.kind === 'sync.album_copy' ||
+  (envelope.kind === 'sync.delta' &&
+    (!!envelope.attachment ||
+      envelope.entries.some(({ op }) => op.kind === 'preferenze.aggiorna'))) ||
+  ('assetKind' in envelope &&
+    (envelope.assetKind === 'gif' ||
+      envelope.assetKind === 'album' ||
+      envelope.assetKind === 'file'));
 
 const isWebRtcSignalKind = (
   syncKind: string,
@@ -94,6 +107,27 @@ export const registerDispositiviSyncListeners = (
   registerAssetSyncRequester(mediaCoordinator);
   registraReplicaFoto(ctx, startListening);
   registerGifSync(ctx, startListening);
+  startListening({
+    actionCreator: assetSincronizzato,
+    effect: ({ payload }) => {
+      if (payload.assetKind === 'album' || payload.assetKind === 'file')
+        mediaCoordinator.albumStored(
+          payload.scopeId,
+          payload.assetId,
+          payload.assetKind,
+        );
+    },
+  });
+  startListening({
+    matcher: isAnyOf(
+      consensoFotoCambiato,
+      preferenzeAlbumCaricate,
+      ricezioneFotoCambiata,
+    ),
+    effect: () => {
+      queueMicrotask(() => mediaCoordinator.retryMissingAlbums());
+    },
+  });
 
   const sendSiblingCallControl = async (
     envelope: SiblingCallControlEnvelope,
@@ -205,6 +239,7 @@ export const registerDispositiviSyncListeners = (
         return;
       }
       const siblings = getOnlineSiblingDevices(state);
+      mediaCoordinator.retryMissingAlbums(true);
       for (const peer of siblings) {
         if (getPeerSyncKey(peer.deviceId)) {
           await runPostHandshakeSync(ctx, getState, peer.deviceId);
@@ -262,6 +297,8 @@ export const registerDispositiviSyncListeners = (
       }
 
       ctx.directoryInvalidated = false;
+      mediaCoordinator.resumeAlbumCopies();
+      mediaCoordinator.retryMissingAlbums();
       for (const device of state.dispositivi.dispositivi) {
         if (device.deviceId === state.dispositivi.deviceIdLocale) continue;
         if (!device.online) {

@@ -1,3 +1,4 @@
+import { parseAggiornamentiAlbum } from '../../domain/album';
 import {
   unisciMessaggiFissati,
   type Conversazione,
@@ -446,7 +447,13 @@ const parseAlbumPreferences = (value: unknown): PreferenzeAlbum => {
     }
     contatti[parseTacitusId(key)] = consent;
   });
-  return { abilitate: item.abilitate, contatti };
+  const aggiornamenti = parseAggiornamentiAlbum(item.aggiornamenti);
+  if (item.aggiornamenti !== undefined && !aggiornamenti) return invalidData();
+  return {
+    abilitate: item.abilitate,
+    contatti,
+    ...(aggiornamenti && { aggiornamenti }),
+  };
 };
 
 const parsePersistedChatFissate = (value: unknown): PersistedChatFissate => {

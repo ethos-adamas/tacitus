@@ -1,12 +1,15 @@
 import { createAssetAvailability } from './assetAvailability';
+import {
+  legacyAttachmentConsent,
+  locateAttachment,
+  createAlbumCopyQueue,
+} from './albumRecovery';
 import { createAssetFramePacing } from './assetFramePacing';
 import type { UnknownAction } from '@reduxjs/toolkit';
 import type { GroupId, MessaggioGruppo } from '../../../domain/gruppi';
 import {
   MAX_FILE_BYTES,
   MAX_VOICE_BLOB_BYTES,
-  sanitizeFileMimeType,
-  sanitizeFileName,
   type Messaggio,
   type MessaggioVocale,
 } from '../../../domain/messaggi';
@@ -55,6 +58,7 @@ import { isGifPeer, isSavedGif } from './gifSync';
 import {
   getAllSiblingDevices,
   getOnlineSiblingDevices,
+  isPeerDeviceRevoked,
   sendEncryptedEnvelope,
   sendEncryptedOrAccountEnvelope,
   type AssetSyncEnvelope,
@@ -155,24 +159,42 @@ const rememberBoundedMap = <V>(
   map.set(key, value);
 };
 
-const fileInHistory = (
-  state: RootState | undefined,
-  scopeId: string,
-  assetId: string,
-) => {
-  if (!state || state.identitaLocale.stato !== 'pronta') return;
-  const chat =
-    scopeId === state.identitaLocale.identita.tacitusId
-      ? state.messaggiSalvati.dati
-      : (state.conversazioni.perContatto[scopeId as TacitusId] ??
-        state.gruppi.perGruppo[scopeId as GroupId]);
-  return chat?.messaggi.find(m => m.file?.id === assetId)?.file;
+type PendingAttachment = Extract<BackgroundJob, { kind: 'missing-asset' }> & {
+  blob?: {
+    fromDeviceId: string;
+    envelope: Extract<AssetSyncEnvelope, { kind: 'sync.asset_blob' }>;
+  };
 };
 
 export const createMediaSyncCoordinator = (
   ctx: DispositiviSyncContext,
 ): MediaSyncCoordinatorHandle => {
   const availability = createAssetAvailability(ctx);
+  const albumCopies = createAlbumCopyQueue(ctx);
+  const missingAttachments = new Map<string, PendingAttachment>();
+  const rememberMissing = (
+    assetKind: 'album' | 'file',
+    scopeId: string,
+    assetId: string,
+    blob?: PendingAttachment['blob'],
+  ) => {
+    const key = makeAssetKey(assetKind, scopeId, assetId);
+    if (blob || !missingAttachments.has(key))
+      rememberBoundedMap(
+        missingAttachments,
+        key,
+        {
+          kind: 'missing-asset',
+          key,
+          assetKind,
+          scopeId,
+          assetId,
+          blob,
+        },
+        160,
+      );
+  };
+  const requestedOffline = new Set<string>();
   const reserveFrame = createAssetFramePacing();
   const checking = new Set<string>();
   const announcedAssets = new Set<string>();
@@ -320,6 +342,14 @@ export const createMediaSyncCoordinator = (
         resolveRequestWaiters(key, true);
         return true;
       } else if (assetKind === 'album') {
+        if (
+          !state ||
+          ctx.ports.getIdentity() !== identity ||
+          isPeerDeviceRevoked(state, params.fromDeviceId) ||
+          legacyAttachmentConsent(state, scopeId, assetId, assetKind) !==
+            'allow'
+        )
+          return false;
         const images = unpackAlbumImages(plaintext);
         try {
           await saveAlbum(
@@ -335,15 +365,21 @@ export const createMediaSyncCoordinator = (
         if (plaintext.byteLength < 1 || plaintext.byteLength > MAX_FILE_BYTES) {
           return false;
         }
-        const file = fileInHistory(state, scopeId, assetId) ?? {
-          id: assetId,
-          name: sanitizeFileName(params.fileName ?? 'file'),
-          mimeType: sanitizeFileMimeType(params.mimeType),
-          size: plaintext.byteLength,
-        };
+        const file =
+          state && locateAttachment(state, scopeId, assetId, assetKind)?.file;
         if (
+          !file ||
           file.size !== plaintext.byteLength ||
           !(await validStickerContent(file, plaintext))
+        )
+          return false;
+        const current = ctx.getLatestState();
+        if (
+          !current ||
+          ctx.ports.getIdentity() !== identity ||
+          isPeerDeviceRevoked(current, params.fromDeviceId) ||
+          legacyAttachmentConsent(current, scopeId, assetId, assetKind) !==
+            'allow'
         )
           return false;
         try {
@@ -366,6 +402,7 @@ export const createMediaSyncCoordinator = (
         await saveCachedVoiceBlob(identity, assetId, plaintext);
       }
       rememberBounded(announcedAssets, key, MAX_ANNOUNCED_ASSETS);
+      missingAttachments.delete(key);
       dispatch?.(assetSincronizzato({ assetKind, scopeId, assetId }));
       resolveRequestWaiters(key, true);
       return true;
@@ -505,7 +542,8 @@ export const createMediaSyncCoordinator = (
   ): Promise<UploadedEncryptedSyncBlob | undefined> => {
     if (bytes.byteLength > MAX_SYNC_BLOB_PLAINTEXT_BYTES) return undefined;
     const existing = cachedSyncBlobs.get(key);
-    if (existing) return existing;
+    if (existing && existing.expiresAt * 1000 > ctx.ports.clock())
+      return existing;
     const token = leggiMediaToken()?.trim();
     if (!token) return undefined;
     try {
@@ -616,16 +654,69 @@ export const createMediaSyncCoordinator = (
       return true;
     }
     const key = makeAssetKey(assetKind, scopeId, assetId);
+    if (assetKind === 'album' || assetKind === 'file') {
+      rememberMissing(assetKind, scopeId, assetId);
+      if (ctx.ports.attachmentInbox?.isDownloading?.(scopeId, assetId))
+        return false;
+    }
     const existing = inFlightRequests.get(key);
     if (existing) return existing;
 
     const promise = (async (): Promise<boolean> => {
       const state = ctx.getLatestState();
       if (!state || state.connessioneRelay !== 'online') return false;
+      if (assetKind === 'album' || assetKind === 'file') {
+        const consent = legacyAttachmentConsent(
+          state,
+          scopeId,
+          assetId,
+          assetKind,
+        );
+        if (consent === 'block') missingAttachments.delete(key);
+        if (consent !== 'allow') return false;
+        const blob = missingAttachments.get(key)?.blob;
+        const dispatch = ctx.getLatestDispatch();
+        if (
+          blob &&
+          dispatch &&
+          !isPeerDeviceRevoked(state, blob.fromDeviceId)
+        ) {
+          missingAttachments.delete(key);
+          return downloadAndSaveSyncBlob(
+            blob.fromDeviceId,
+            blob.envelope,
+            dispatch,
+            ctx.getLatestState,
+          );
+        }
+      }
       const onlineReadyPeers = getOnlineSiblingDevices(state).filter(peer =>
         Boolean(getPeerSyncKey(peer.deviceId)),
       );
-      if (onlineReadyPeers.length === 0) return false;
+      if (onlineReadyPeers.length === 0) {
+        // The requesting desktop may be closed again by the time the phone
+        // returns. Queue a single small request, not the album itself.
+        if (assetKind === 'album') {
+          for (const peer of getAllSiblingDevices(state)) {
+            const target = peer.deviceId + ':' + key;
+            if (peer.online || requestedOffline.has(target)) continue;
+            const sent = await sendEncryptedOrAccountEnvelope(
+              ctx,
+              state,
+              peer.deviceId,
+              {
+                kind: 'sync.asset_request',
+                assetKind,
+                scopeId,
+                assetId,
+              },
+            );
+            if (sent)
+              rememberBounded(requestedOffline, target, MAX_ANNOUNCED_ASSETS);
+          }
+        }
+        return false;
+      }
 
       const waitPromise = new Promise<boolean>(resolve => {
         const deadline = performance.now() + SYNC_ASSET_REQUEST_LIFETIME_MS;
@@ -705,6 +796,8 @@ export const createMediaSyncCoordinator = (
   ): boolean => {
     const key = makeAssetKey(assetKind, scopeId, assetId);
     return (
+      ((assetKind === 'album' || assetKind === 'file') &&
+        !!ctx.ports.attachmentInbox?.isDownloading?.(scopeId, assetId)) ||
       inFlightRequests.has(key) ||
       inFlightDownloads.has(key) ||
       [...incomingTransfers.values()].some(
@@ -773,6 +866,24 @@ export const createMediaSyncCoordinator = (
     pumpBackgroundQueue();
   };
 
+  const retryMissingAlbums = (manual = false) => {
+    if (manual) requestedOffline.clear();
+    for (const job of missingAttachments.values()) {
+      if (!isAssetSyncInFlight(job.assetKind, job.scopeId, job.assetId))
+        enqueueBackgroundJob(job);
+    }
+  };
+
+  const albumStored = (
+    scopeId: string,
+    assetId: string,
+    kind: 'album' | 'file' = 'album',
+  ) => {
+    const key = makeAssetKey(kind, scopeId, assetId);
+    missingAttachments.delete(key);
+    resolveRequestWaiters(key, true);
+  };
+
   const scheduleGifSync = (scopeId: string, digest: string) =>
     enqueueBackgroundJob({
       kind: 'missing-asset',
@@ -839,15 +950,15 @@ export const createMediaSyncCoordinator = (
     envelope: Extract<AssetSyncEnvelope, { kind: 'sync.asset_blob' }>,
     dispatch: (action: UnknownAction) => unknown,
     getState: () => unknown,
-  ): Promise<void> => {
+  ): Promise<boolean> => {
     const key = makeAssetKey(
       envelope.assetKind,
       envelope.scopeId,
       envelope.assetId,
     );
-    if (inFlightDownloads.has(key)) return;
+    if (inFlightDownloads.has(key)) return false;
     const identity = ctx.ports.getIdentity();
-    if (!identity) return;
+    if (!identity) return false;
 
     inFlightDownloads.add(key);
     try {
@@ -860,14 +971,24 @@ export const createMediaSyncCoordinator = (
         )
       ) {
         resolveRequestWaiters(key, true);
-        return;
+        return true;
       }
+      if (
+        (envelope.assetKind === 'album' || envelope.assetKind === 'file') &&
+        legacyAttachmentConsent(
+          getState() as RootState,
+          envelope.scopeId,
+          envelope.assetId,
+          envelope.assetKind,
+        ) !== 'allow'
+      )
+        return false;
       const plaintext = await downloadAndDecryptSyncBlob(envelope.blobId, {
         key: envelope.key,
         iv: envelope.iv,
         sha256: envelope.sha256,
       });
-      await persistSyncedAssetAndNotify({
+      return await persistSyncedAssetAndNotify({
         identity,
         fromDeviceId,
         state: getState() as RootState,
@@ -888,6 +1009,7 @@ export const createMediaSyncCoordinator = (
           assetId: envelope.assetId,
         });
       }
+      return false;
     } finally {
       inFlightDownloads.delete(key);
     }
@@ -898,7 +1020,16 @@ export const createMediaSyncCoordinator = (
     envelope: Extract<AssetSyncEnvelope, { kind: 'sync.asset_request' }>,
   ): Promise<void> => {
     const identity = ctx.ports.getIdentity();
-    if (!identity || !getPeerSyncKey(fromDeviceId)) return;
+    if (!identity) return;
+    if (!getPeerSyncKey(fromDeviceId)) {
+      if (envelope.assetKind === 'album')
+        albumCopies.enqueue({
+          peer: fromDeviceId,
+          scopeId: envelope.scopeId,
+          assetId: envelope.assetId,
+        });
+      return;
+    }
     const key = makeAssetKey(
       envelope.assetKind,
       envelope.scopeId,
@@ -945,6 +1076,34 @@ export const createMediaSyncCoordinator = (
     dispatch: (action: UnknownAction) => unknown,
     getState: () => unknown,
   ): Promise<void> => {
+    if (
+      (envelope.kind === 'sync.asset_blob' ||
+        envelope.kind === 'sync.asset_meta') &&
+      (envelope.assetKind === 'album' || envelope.assetKind === 'file')
+    ) {
+      const { scopeId, assetId, assetKind } = envelope;
+      const consent = legacyAttachmentConsent(
+        getState() as RootState,
+        scopeId,
+        assetId,
+        assetKind,
+      );
+      if (consent === 'block') return;
+      if (consent !== 'allow') {
+        // Keep only the reference while waiting for history or consent.
+        // An unaccepted stream gets no ACK and can be requested again.
+        rememberMissing(
+          assetKind,
+          scopeId,
+          assetId,
+          envelope.kind === 'sync.asset_blob'
+            ? { fromDeviceId, envelope }
+            : undefined,
+        );
+        return;
+      }
+      if (ctx.ports.attachmentInbox?.isDownloading?.(scopeId, assetId)) return;
+    }
     if (
       'assetKind' in envelope &&
       envelope.assetKind === 'gif' &&
@@ -1128,6 +1287,7 @@ export const createMediaSyncCoordinator = (
 
   const reset = (preserveAnnounced: boolean): void => {
     availability.cancel();
+    albumCopies.reset(preserveAnnounced);
     for (const transfer of [...outgoingTransfers.values()]) {
       transfer.aborted = true;
       transfer.wake?.();
@@ -1144,6 +1304,8 @@ export const createMediaSyncCoordinator = (
     backgroundQueue.length = 0;
     queuedBackgroundKeys.clear();
     if (!preserveAnnounced) {
+      missingAttachments.clear();
+      requestedOffline.clear();
       announcedAssets.clear();
       inFlightAnnounces.clear();
       cachedSyncBlobs.clear();
@@ -1154,6 +1316,9 @@ export const createMediaSyncCoordinator = (
     announceLocalAsset,
     queueOfflineGif: (scopeId, digest) =>
       announceLocalAsset('gif', scopeId, digest),
+    resumeAlbumCopies: albumCopies.resume,
+    retryMissingAlbums,
+    albumStored,
     checkAsset: availability.checkAsset,
     requestAsset,
     isAssetSyncInFlight,

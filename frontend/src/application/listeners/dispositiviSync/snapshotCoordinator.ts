@@ -210,6 +210,7 @@ export const sendFullSnapshotToPeer = async (
   if (
     albumPrefs &&
     (!albumPrefs.abilitate ||
+      albumPrefs.aggiornamenti?.abilitate ||
       Object.keys(albumPrefs.contatti).length > 0 ||
       prefsUpdatedAt > 0)
   ) {
@@ -217,6 +218,9 @@ export const sendFullSnapshotToPeer = async (
       kind: 'sync.snapshot_preferences',
       albumAbilitate: albumPrefs.abilitate,
       consensoFotoContatti: albumPrefs.contatti,
+      ...(albumPrefs.aggiornamenti && {
+        aggiornamentiAlbum: albumPrefs.aggiornamenti,
+      }),
       ...(prefsUpdatedAt > 0 ? { aggiornatoIl: prefsUpdatedAt } : {}),
     });
   }
@@ -431,6 +435,7 @@ export const runPostHandshakeSync = async (
   }
 
   void sendGifLibrary(ctx, peerDeviceId);
+  ctx.media?.retryMissingAlbums();
   try {
     getSiblingCallReceiver()?.onSiblingDeviceReady(peerDeviceId);
   } catch {

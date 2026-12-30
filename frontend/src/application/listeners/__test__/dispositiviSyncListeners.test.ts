@@ -2855,10 +2855,16 @@ describe('dispositiviSyncListeners — eventual consistency P2P simmetrico', () 
         nicknameLocale: 'Roberto',
       }),
     );
+    // Global reception and the independent contact preference travel as separate updates.
     expect(emittedOps).toContainEqual(
       expect.objectContaining({
         kind: 'preferenze.aggiorna',
         albumAbilitate: false,
+      }),
+    );
+    expect(emittedOps).toContainEqual(
+      expect.objectContaining({
+        kind: 'preferenze.aggiorna',
         consensoFotoContatti: { [bobId]: 'block' },
       }),
     );
@@ -2927,6 +2933,7 @@ describe('dispositiviSyncListeners — eventual consistency P2P simmetrico', () 
 
     // When: Beta invia delta con messaggio.contatto ricevuto (incrementa nonLetti), tombstone (rimuove fantasma senza toccare bozza), nickname_locale, archiviate, preferenze e sync.snapshot_read
     store.dispatch(bozzaAggiornata({ tacitusId: bobId, bozza: 'mia bozza' }));
+    const preferenceTime = Date.now() + 60_000;
     const remoteDeltaBody = await encryptSyncPayload(syncKey, {
       kind: 'sync.delta',
       entries: [
@@ -2999,7 +3006,7 @@ describe('dispositiviSyncListeners — eventual consistency P2P simmetrico', () 
             kind: 'preferenze.aggiorna',
             albumAbilitate: true,
             consensoFotoContatti: { [bobId]: 'allow' },
-            aggiornatoIl: Date.now() + 60_000,
+            aggiornatoIl: preferenceTime,
           },
         },
       ],
@@ -3028,6 +3035,7 @@ describe('dispositiviSyncListeners — eventual consistency P2P simmetrico', () 
     expect(store.getState().album.preferenze).toEqual({
       abilitate: true,
       contatti: { [bobId]: 'allow' },
+      aggiornamenti: { abilitate: preferenceTime, [bobId]: preferenceTime },
     });
 
     // When: arriva sync.snapshot_read con lettoFinoA = 20_000 -> azzera nonLetti
@@ -3241,6 +3249,24 @@ describe('dispositiviSyncListeners — eventual consistency P2P simmetrico', () 
 
     const store = createTestStore();
     const syncKey = await setupOnlineTwoSymmetricDevices(store);
+    store.dispatch(
+      contattoAssociato({ tacitusId: bobId, nickname: 'bob', online: true }),
+    );
+    store.dispatch(
+      consensoFotoCambiato({ tacitusId: bobId, consenso: 'allow' }),
+    );
+    store.dispatch(
+      messaggioRicevuto({
+        tacitusId: bobId,
+        messaggio: {
+          id: albumId,
+          direzione: 'ricevuto',
+          testo: '',
+          creatoIl: 40_000,
+          album: { id: albumId, count: 1 },
+        },
+      }),
+    );
     sentSyncFrames = [];
     loadAlbumMock.mockResolvedValue([webpDataUrl]);
 
@@ -3397,6 +3423,23 @@ describe('dispositiviSyncListeners — eventual consistency P2P simmetrico', () 
     // When: ora simuliamo il lato ricevente per requestMissingSyncedAsset su un file mancante consegnato via meta + chunk
     const missingFileId = crypto.randomUUID();
     const smallFileBytes = new TextEncoder().encode('hello-p2p-chunked-sync');
+    store.dispatch(
+      messaggioRicevuto({
+        tacitusId: bobId,
+        messaggio: {
+          id: missingFileId,
+          direzione: 'ricevuto',
+          testo: '',
+          creatoIl: 41_000,
+          file: {
+            id: missingFileId,
+            name: 'p2p.txt',
+            mimeType: 'text/plain',
+            size: smallFileBytes.byteLength,
+          },
+        },
+      }),
+    );
     loadFileMock.mockRejectedValue(
       new Error('File non disponibile su questo dispositivo.'),
     );
@@ -3497,6 +3540,12 @@ describe('dispositiviSyncListeners — eventual consistency P2P simmetrico', () 
 
     const store = createTestStore();
     const syncKey = await setupOnlineTwoSymmetricDevices(store);
+    store.dispatch(
+      contattoAssociato({ tacitusId: bobId, nickname: 'bob', online: true }),
+    );
+    store.dispatch(
+      consensoFotoCambiato({ tacitusId: bobId, consenso: 'allow' }),
+    );
     sentSyncFrames = [];
 
     // When: arriva un sync.snapshot_conv con un messaggio vocale E un album mancante localmente
