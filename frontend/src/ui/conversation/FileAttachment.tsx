@@ -17,12 +17,14 @@ import {
 } from '../../domain/messaggi';
 import type { TacitusId } from '../../domain/tacitusId';
 import { leggiIdentitaLocale } from '../../infrastructure/identity/identitaLocaleCorrente';
+import { audioFileType } from '../../infrastructure/media/audioFile';
 import {
   isSyncedAssetInFlight,
   requestMissingSyncedAsset,
 } from '../../infrastructure/media/assetSyncBridge';
 import { loadFile } from '../../infrastructure/persistence/localPersistence';
 import { Button } from '../kit/Button';
+import { AudioFilePlayer } from './AudioFilePlayer';
 import { FilePreview, PdfPreview } from './FilePreview';
 
 const EMPTY_SUBSCRIBE = () => () => {};
@@ -226,29 +228,48 @@ const DocumentAttachment = ({
     void performDownload(true);
   }, [downloading, performDownload, syncing]);
 
+  const audioType = audioFileType(file);
+  const metadata = (
+    <>
+      <strong title={file.name}>{file.name}</strong>
+      <small>{formatFileSize(file.size)}</small>
+      {syncing && (
+        <small className="media-sync-status" role="status">
+          Sincronizzazione file…
+        </small>
+      )}
+      {!syncing && error && (
+        <small className="error" role="alert">
+          {error}
+        </small>
+      )}
+    </>
+  );
   return (
     <>
       {file.mimeType === 'application/pdf' && (
         <PdfPreview file={file} scopeId={scopeId} key={syncRevision} />
       )}
-      <div className="file-attachment">
-        <span className="file-attachment-icon" aria-hidden="true">
-          <FileText size={20} />
-        </span>
-        <span className="file-attachment-meta">
-          <strong title={file.name}>{file.name}</strong>
-          <small>{formatFileSize(file.size)}</small>
-          {syncing && (
-            <small className="media-sync-status" role="status">
-              Sincronizzazione file…
-            </small>
-          )}
-          {!syncing && error && (
-            <small className="error" role="alert">
-              {error}
-            </small>
-          )}
-        </span>
+      <div
+        className={
+          audioType ? 'file-attachment audio-file' : 'file-attachment'
+        }>
+        {audioType ? (
+          <AudioFilePlayer
+            file={file}
+            scopeId={scopeId}
+            hasLinkedDevices={hasLinkedDevices}
+            mimeType={audioType}>
+            {metadata}
+          </AudioFilePlayer>
+        ) : (
+          <>
+            <span className="file-attachment-icon" aria-hidden="true">
+              <FileText size={20} />
+            </span>
+            <span className="file-attachment-meta">{metadata}</span>
+          </>
+        )}
         <Button
           type="button"
           variant="ghost"
