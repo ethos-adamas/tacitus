@@ -2,6 +2,17 @@
 
 Tutte le novità principali di Tacitus, raccontate in modo semplice per chi usa l'app ogni giorno.
 
+## 5.5.1
+
+Puoi continuare ad ascoltare un vocale o un brano mentre cambi chat. Per cercare una GIF basta scrivere una volta sola.
+
+- Mentre ascolti, una barra sottile mostra il titolo e i comandi. Tocca il titolo per tornare al messaggio. Sul telefono puoi passare a un’altra app e continuare l’ascolto se il sistema e il browser lo permettono. Se chiudi del tutto Tacitus, l’audio si ferma.
+- La ricerca mostra subito le GIF disponibili sul dispositivo e aggiunge le altre in automatico. Ora trovi animazioni anche cercando «gatti». La ricerca online è attiva per impostazione predefinita. Tacitus riceve le parole cercate e può inviarle a Wikimedia Commons. Per cercare solo sul dispositivo, disattiva «Ricerca GIF online» in Impostazioni → Privacy e sicurezza.
+- Nelle videochiamate sul telefono i partecipanti appaiono in riquadri quadrati e centrati anche quando ruoti lo schermo. La condivisione dello schermo resta visibile per intero.
+- Se hai attivato le anteprime, la parola «Bozza» appare in evidenza tre secondi dopo che smetti di scrivere. Prima di aggiornarsi, Tacitus salva anche le ultime modifiche.
+- Le impostazioni sono divise in sei categorie. Quelle dei gruppi usano lo spazio disponibile in altezza per mostrare più persone, inviti e contenuti.
+- Quando selezioni più messaggi, le caselle sono allineate a destra, fuori dai messaggi.
+
 ## 5.5.0
 
 La scrittura è più fluida anche nelle chat lunghe. Puoi ascoltare i file audio nella conversazione e ritrovare le foto passando dal telefono al computer.

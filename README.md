@@ -50,7 +50,7 @@ Il relay vede gli identificativi necessari alla consegna, le connessioni, gli or
 
 La **ricerca GIF online** è attiva per impostazione predefinita. Dopo una breve pausa nella digitazione o quando premi `Invio` in *Cerca GIF*, il server riceve le parole cercate e vede quali anteprime richiedi. Può inoltrare i termini a Wikimedia Commons, che vede l’indirizzo del server. Per cercare solo sul dispositivo, disattiva *Ricerca GIF online* in *Impostazioni → Privacy e sicurezza*. Le GIF che invii in chat viaggiano come allegati cifrati.
 
-Tacitus 5.5.0 mantiene il protocollo V5 e la suite ibrida post-quantistica `0x05`. La [verifica in Lean 4](formal/README.md) descrive le proprietà dimostrate nei modelli. Per la consegna dei file consulta la [decisione sugli allegati asincroni](docs/adr/0005-asynchronous-attachments.md).
+Tacitus 5.5.1 mantiene il protocollo V5 e la suite ibrida post-quantistica `0x05`. La [verifica in Lean 4](formal/README.md) descrive le proprietà dimostrate nei modelli. Per la consegna dei file consulta la [decisione sugli allegati asincroni](docs/adr/0005-asynchronous-attachments.md).
 
 ---
 
