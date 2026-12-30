@@ -2512,3 +2512,154 @@ async fn allegati_cifrati_ripetibili_accessibili_al_rientro_e_in_scadenza() {
     let _ = bob.close(None).await;
     srv.shutdown().await;
 }
+
+#[tokio::test]
+async fn catalogo_gif_richiede_sessione_e_serve_risultati_senza_url_esterni() {
+    // Given
+    let srv = TestServer::start(|_| {}).await;
+    let (mut client, _, _, _, ready) = connect_auth(srv.address, "alice", 72, None, vec![]).await;
+    let token = ready["media_token"].as_str().unwrap();
+    let http = reqwest::Client::new();
+    let post = |path: &str| {
+        http.post(format!("http://{}/{}", srv.address, path))
+            .header("content-type", "application/json")
+    };
+    let query = json!({"query":"festa"}).to_string();
+    let lookup = "ws/media/gif/search";
+    let content = "api/v5/media/gif/content";
+
+    // When
+    let results = post(lookup)
+        .bearer_auth(token)
+        .header("origin", "https://tacitus.example")
+        .body(query.clone())
+        .send()
+        .await
+        .unwrap();
+
+    // Then
+    assert_eq!(results.status(), 200);
+    assert_eq!(results.headers()["cache-control"], "no-store");
+    let body: Value = serde_json::from_slice(&results.bytes().await.unwrap()).unwrap();
+    let hits = body["results"].as_array().unwrap();
+    assert!((1..=12).contains(&hits.len()));
+    assert_eq!(body.as_object().unwrap().len(), 1);
+    for hit in hits {
+        let id = hit["id"].as_str().unwrap();
+        let title = hit["title"].as_str().unwrap();
+        assert_eq!(hit.as_object().unwrap().len(), 2);
+        assert!((1..=64).contains(&id.len()));
+        assert!(
+            id.bytes()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'_' | b'-'))
+        );
+        assert!((1..=80).contains(&title.chars().count()));
+    }
+    assert!(hits.iter().any(|hit| hit["id"] == "tc-festa"));
+    let item = json!({"id":"tc-festa"}).to_string();
+    let video = post(content)
+        .bearer_auth(token)
+        .body(item.clone())
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(video.status(), 200);
+    assert_eq!(video.headers()["content-type"], "video/mp4");
+    assert_eq!(video.headers()["cache-control"], "no-store");
+    let bytes = video.bytes().await.unwrap();
+    assert!((8..=1024 * 1024).contains(&bytes.len()));
+    assert_eq!(&bytes[4..8], b"ftyp");
+
+    // When requests lack a session, use another origin or carry unrecognized fields
+    for (path, payload) in [(lookup, query), (content, item)] {
+        let request = || post(path).body(payload.clone());
+        assert_eq!(request().send().await.unwrap().status(), 401);
+        assert_eq!(
+            request()
+                .bearer_auth(token)
+                .header("origin", "https://invalid.example")
+                .send()
+                .await
+                .unwrap()
+                .status(),
+            403
+        );
+        assert_eq!(
+            post(path)
+                .bearer_auth(token)
+                .body(vec![b' '; 1025])
+                .send()
+                .await
+                .unwrap()
+                .status(),
+            413
+        );
+        assert_eq!(
+            post(path)
+                .bearer_auth(token)
+                .body(json!({"id":"tc-festa","query":"festa"}).to_string())
+                .send()
+                .await
+                .unwrap()
+                .status(),
+            400
+        );
+    }
+    // Then neither alias accepts arbitrary queries in the URL or arbitrary content identifiers.
+    for (path, payload) in [
+        (
+            "api/v5/media/gif/search?query=festa",
+            json!({"query":"festa"}),
+        ),
+        ("api/v5/media/gif/search", json!({"query":"   "})),
+        ("api/v5/media/gif/search", json!({"query":"è".repeat(81)})),
+        (
+            "ws/media/gif/content",
+            json!({"id":"https://invalid.example/clip"}),
+        ),
+    ] {
+        assert_eq!(
+            post(path)
+                .bearer_auth(token)
+                .body(payload.to_string())
+                .send()
+                .await
+                .unwrap()
+                .status(),
+            400
+        );
+    }
+    let _ = client.close(None).await;
+    srv.shutdown().await;
+}
+
+#[tokio::test]
+async fn la_quota_di_ricerca_gif_e_condivisa_fra_le_due_rotte_della_stessa_identita() {
+    // Given
+    let srv = TestServer::start(|_| {}).await;
+    let (mut alice, _, _, _, first) = connect_auth(srv.address, "alice", 73, None, vec![]).await;
+    let (mut bob, _, _, _, second) = connect_auth(srv.address, "bob", 74, None, vec![]).await;
+    let http = reqwest::Client::new();
+    let search = |prefix: &str, session: &Value| {
+        http.post(format!("http://{}/{prefix}/media/gif/search", srv.address))
+            .bearer_auth(session["media_token"].as_str().unwrap())
+            .header("content-type", "application/json")
+            .body(json!({"query":"festa"}).to_string())
+    };
+    // When
+    for i in 0..20 {
+        let path = if i % 2 == 0 { "ws" } else { "api/v5" };
+        assert_eq!(search(path, &first).send().await.unwrap().status(), 200);
+    }
+    let limited = search("ws", &first).send().await.unwrap();
+    // Then
+    assert_eq!(limited.status(), 429);
+    assert_eq!(limited.headers()["retry-after"], "60");
+    assert_eq!(
+        search("api/v5", &second).send().await.unwrap().status(),
+        200
+    );
+    let _ = alice.close(None).await;
+    let _ = bob.close(None).await;
+    srv.shutdown().await;
+}

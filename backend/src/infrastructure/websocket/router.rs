@@ -22,6 +22,7 @@ use crate::{
 
 use super::{
     connessione::{ContestoAuthConnessione, gestisci_connessione},
+    gif::{self, ProxyGif},
     media::{
         LimitiUploadMedia, carica_blocco, carica_sync, carica_voce, scarica_blocco, scarica_sync,
         scarica_voce,
@@ -36,6 +37,7 @@ pub(super) struct StatoHttp {
     metriche: Metriche,
     pub(super) media_tokens: MediaTokenSigner,
     pub(super) limiti_media: LimitiUploadMedia,
+    pub(super) gif: Arc<ProxyGif>,
 }
 
 pub fn crea_router(relay: RelayHandle, configurazione: Configurazione) -> Router {
@@ -48,8 +50,10 @@ pub fn crea_router_con_metriche(
     metriche: Metriche,
 ) -> Router {
     let ingresso = super::limiti::Ingresso::default();
+    let gif = Arc::new(ProxyGif::nuovo(Configurazione::usa_wikimedia_commons()));
     if tokio::runtime::Handle::try_current().is_ok() {
         ingresso.avvia_pulizia_periodica();
+        gif.avvia_pulizia_periodica();
     }
     let media_tokens = match configurazione.media_token_secret.as_deref() {
         Some(secret) if !secret.is_empty() => MediaTokenSigner::from_secret(secret.as_bytes()),
@@ -62,6 +66,8 @@ pub fn crea_router_con_metriche(
         .layer(DefaultBodyLimit::max(MAX_ATTACHMENT_BLOCK_BYTES));
     Router::new()
         .route("/health", get(health))
+        .nest("/ws/media/gif", gif::rotte())
+        .nest("/api/v5/media/gif", gif::rotte())
         .route("/ws", any(websocket))
         .route("/ws/media/attachment/{digest}", allegati.clone())
         .route("/api/v5/media/attachment/{digest}", allegati)
@@ -99,6 +105,7 @@ pub fn crea_router_con_metriche(
             metriche,
             media_tokens,
             limiti_media: LimitiUploadMedia::default(),
+            gif,
         })
 }
 

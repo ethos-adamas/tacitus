@@ -32,6 +32,7 @@ export default defineConfig({
   webServer: [
     {
       command: 'cargo run -p tacitus-backend',
+      env: { GIF_PROVIDER: 'tacitus' },
       cwd: '..',
       url: 'http://127.0.0.1:3000/health',
       reuseExistingServer: !process.env.CI,

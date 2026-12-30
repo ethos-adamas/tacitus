@@ -38,10 +38,40 @@ const FINESTRA_DOWNLOAD_SYNC: Duration = Duration::from_secs(60);
 const MASSIME_IDENTITA_TRACCIATE_MEDIA: usize = 4_096;
 
 #[derive(Clone, Default)]
-struct LimitiFinestraPerIdentita(Arc<Mutex<HashMap<TacitusId, VecDeque<Instant>>>>);
+pub(super) struct LimitiFinestraPerIdentita(Arc<Mutex<HashMap<TacitusId, VecDeque<Instant>>>>);
+
+fn elimina_istanti_scaduti(eventi: &mut VecDeque<Instant>, ora: Instant, finestra: Duration) {
+    while eventi
+        .front()
+        .is_some_and(|istante| ora.duration_since(*istante) >= finestra)
+    {
+        eventi.pop_front();
+    }
+}
+
+fn elimina_identita_scadute(
+    mappa: &mut HashMap<TacitusId, VecDeque<Instant>>,
+    ora: Instant,
+    finestra: Duration,
+) {
+    mappa.retain(|_, eventi| {
+        elimina_istanti_scaduti(eventi, ora, finestra);
+        !eventi.is_empty()
+    });
+}
 
 impl LimitiFinestraPerIdentita {
-    fn ammetti(
+    pub(super) fn pulisci_scaduti(&self, ora: Instant, finestra: Duration) {
+        let mut mappa = self
+            .0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if !mappa.is_empty() {
+            elimina_identita_scadute(&mut mappa, ora, finestra);
+        }
+    }
+
+    pub(super) fn ammetti(
         &self,
         identita: &TacitusId,
         ora: Instant,
@@ -53,26 +83,13 @@ impl LimitiFinestraPerIdentita {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         if !mappa.contains_key(identita) && mappa.len() >= MASSIME_IDENTITA_TRACCIATE_MEDIA {
-            mappa.retain(|_, eventi| {
-                while eventi
-                    .front()
-                    .is_some_and(|istante| ora.duration_since(*istante) >= finestra)
-                {
-                    eventi.pop_front();
-                }
-                !eventi.is_empty()
-            });
+            elimina_identita_scadute(&mut mappa, ora, finestra);
             if mappa.len() >= MASSIME_IDENTITA_TRACCIATE_MEDIA {
                 return Err(StatusCode::SERVICE_UNAVAILABLE);
             }
         }
         let eventi = mappa.entry(identita.clone()).or_default();
-        while eventi
-            .front()
-            .is_some_and(|istante| ora.duration_since(*istante) >= finestra)
-        {
-            eventi.pop_front();
-        }
+        elimina_istanti_scaduti(eventi, ora, finestra);
         if eventi.len() >= massimo {
             return Err(StatusCode::TOO_MANY_REQUESTS);
         }
@@ -155,21 +172,29 @@ fn genera_blob_id() -> String {
     URL_SAFE_NO_PAD.encode(bytes)
 }
 
-fn autorizza_blocco(
+pub(super) fn autorizza_media(
     stato: &StatoHttp,
     headers: &HeaderMap,
     now: i64,
-    upload: bool,
-) -> Result<(), StatusCode> {
+) -> Result<TacitusId, StatusCode> {
     if !stato.relay.operativo() {
         return Err(StatusCode::SERVICE_UNAVAILABLE);
     }
     if !origine_opzionale_valida(headers, &stato.configurazione) {
         return Err(StatusCode::FORBIDDEN);
     }
-    let id = estrai_bearer_token(headers)
+    estrai_bearer_token(headers)
         .and_then(|token| stato.media_tokens.verifica(token, now))
-        .ok_or(StatusCode::UNAUTHORIZED)?;
+        .ok_or(StatusCode::UNAUTHORIZED)
+}
+
+fn autorizza_blocco(
+    stato: &StatoHttp,
+    headers: &HeaderMap,
+    now: i64,
+    upload: bool,
+) -> Result<(), StatusCode> {
+    let id = autorizza_media(stato, headers, now)?;
     let (limiter, maximum) = if upload {
         (&stato.limiti_media.attachment_upload, 80)
     } else {

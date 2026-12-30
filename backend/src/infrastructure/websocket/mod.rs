@@ -1,5 +1,6 @@
 mod autenticazione;
 mod connessione;
+mod gif;
 mod limiti;
 mod media;
 mod pairing;

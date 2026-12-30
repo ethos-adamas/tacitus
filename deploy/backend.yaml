@@ -48,6 +48,10 @@ spec:
               value: "10.42.0.8"
             - name: DATABASE_PATH
               value: /var/lib/tacitus/tacitus.db
+            # The image defaults to commons. Set GIF_PROVIDER=tacitus to disable Wikimedia.
+            # Online GIF searches always require an explicit action in the app.
+            - name: GIF_PROVIDER
+              value: commons
             - name: VAPID_PUBLIC_KEY
               valueFrom:
                 secretKeyRef:

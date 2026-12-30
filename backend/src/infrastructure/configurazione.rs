@@ -49,6 +49,12 @@ pub struct Configurazione {
 }
 
 impl Configurazione {
+    /// L'immagine distribuita imposta GIF_PROVIDER=commons. Per disattivare Wikimedia
+    /// usare GIF_PROVIDER=tacitus. L'utente deve sempre scegliere la ricerca online.
+    pub(super) fn usa_wikimedia_commons() -> bool {
+        env::var("GIF_PROVIDER").as_deref() == Ok("commons")
+    }
+
     pub fn da_ambiente() -> Result<Self, ConfigurazioneNonValida> {
         let indirizzo = env::var("BIND_ADDRESS")
             .unwrap_or_else(|_| "0.0.0.0:3000".to_owned())

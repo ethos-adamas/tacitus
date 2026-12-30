@@ -18,6 +18,21 @@ Per il linguaggio di dominio e le note architetturali complete vedi [`CONTEXT.md
   - segnalazione online-only per chiamate 1:1 (`call.*`, con `answered_elsewhere`) e di gruppo (`group.call.*`, fino a `8` partecipanti) + fornitura di `ice_servers` STUN e credenziali TURN temporanee RFC 5389 in `auth.ready`.
 - **Web Push asincrono**: worker separato dal `RelayActor` con RFC 8291 (`aes128gcm`), VAPID ES256 (RFC 8292), payload generico zero-PII, coalescing `5 s`, protezione anti-SSRF con DNS IP pinning e pulizia automatica su HTTP `404`/`410`.
 
+## Ricerca online delle GIF
+
+La ricerca nel pannello GIF è locale. L'app contatta il [proxy Tacitus](docs/adr/0003-proxy-gif.md) solo quando l'utente sceglie esplicitamente la ricerca online, anche se il server ha Wikimedia abilitato. Il proxy riceve i termini tramite HTTPS e li elabora in chiaro in memoria. Il dispositivo cifra la GIF scelta come allegato prima di inviarla.
+
+L'immagine Docker distribuita imposta `GIF_PROVIDER=commons` e il manifesto K3s conferma questo valore. Il proxy aggiunge GIF animate CC0 o di pubblico dominio da Wikimedia Commons alle 16 reazioni Tacitus in MP4 muto. **Per disattivare Wikimedia impostare `GIF_PROVIDER=tacitus`** nell'ambiente del container e ricrearlo. Su K3s cambiare il valore nel Deployment e applicare l'aggiornamento. Rimuovere la variabile dal manifesto ripristina il valore `commons` dell'immagine. Per il binario avviato fuori dal container, in assenza della variabile è disponibile solo il catalogo Tacitus.
+
+Wikimedia richiede DNS e accesso HTTPS in uscita a `commons.wikimedia.org` e `upload.wikimedia.org`. Non occorrono chiavi API. Evitare la registrazione di corpi HTTP e intestazioni di autorizzazione anche sui proxy intermedi.
+
+Per verificare la configurazione dopo il rilascio, aprire una Sessione e usare il pannello Rete del browser senza esportare i dati.
+
+1. Cercare localmente una GIF e verificare che non partano richieste al proxy.
+2. Scegliere la ricerca online e cercare «festa». Il POST a `/ws/media/gif/search` deve restituire risultati `tc-`. Il POST a `/ws/media/gif/content` restituisce `video/mp4` con `Cache-Control: no-store`.
+3. Con Commons abilitato cercare «terra». I risultati esterni hanno prefisso `wm-` e il contenuto è `image/gif`. Tutte le richieste del browser restano sull'origine Tacitus. Un sovraccarico di Commons può ridurre i risultati o restituire 502 o 503 quando manca una corrispondenza Tacitus. In quel caso riprovare più tardi.
+4. Con `GIF_PROVIDER=tacitus` verificare che la ricerca online «terra» restituisca un elenco vuoto e «festa» solo reazioni `tc-`.
+
 ## Architettura e `SqliteStore` WAL dual-pool
 
 - Layer `domain/` puro senza dipendenze Axum/Tokio/Serde; `RelayActor` centrale con 6 porte di persistenza segregate e port `Orologio` iniettabile.
@@ -48,7 +63,8 @@ cargo test -p tacitus-backend --test lean_contract_drift
 - `VAPID_PUBLIC_KEY`, `VAPID_PRIVATE_KEY`, `VAPID_SUBJECT`: configurazione opzionale Web Push RFC 8291 + VAPID ES256 (una configurazione parziale blocca l'avvio);
 - `ICE_STUN_URLS`: lista CSV di URL `stun:`/`stuns:` (se omessa usa STUN pubblici predefiniti; se esplicitamente vuota disabilita STUN);
 - `TURN_URLS`, `TURN_SECRET`: URL `turn:`/`turns:` e segreto condiviso per generare credenziali TURN temporanee RFC 5389 (impostare insieme; configurazione parziale rifiutata);
-- `MEDIA_TOKEN_SECRET`: segreto HMAC opzionale per firmare i Bearer `media_token` degli endpoint `/api/v5/media/{voice,sync,attachment}`;
+- `MEDIA_TOKEN_SECRET` firma i Bearer `media_token` degli endpoint `/api/v5/media/{voice,sync,attachment,gif}`. In assenza di questo valore il relay genera un segreto a ogni avvio.
+- `GIF_PROVIDER` vale `commons` nell'immagine distribuita. Impostare `GIF_PROVIDER=tacitus` per disattivare Wikimedia. La ricerca online richiede sempre una scelta esplicita dell'utente.
 - `METRICS_LISTEN_ADDR`: listener interno Prometheus zero-PII `GET /metrics` (default `0.0.0.0:9090`; vuoto per disabilitarlo; mai esposto su `:3000`);
 - `TRUSTED_PROXY_IPS`: IP esatti dei reverse proxy autorizzati per leggere `X-Forwarded-For` da destra verso sinistra.
 
