@@ -30,6 +30,57 @@ export type AvailableMediaDevices = {
   videoInputs: MediaDeviceOption[];
 };
 
+// On iPhone the browser can expose each lens separately. Keep the two
+// directions stable across enumerations and let iOS choose the physical lens.
+const iphoneCameras = [
+  { deviceId: 'iphone:user', facingMode: 'user', label: 'Frontale' },
+  {
+    deviceId: 'iphone:environment',
+    facingMode: 'environment',
+    label: 'Posteriore',
+  },
+] as const;
+
+export const selectedCameraFacingMode = (deviceId?: string) =>
+  iphoneCameras.find(camera => camera.deviceId === deviceId)?.facingMode;
+
+const cameraDirection = (device: MediaDeviceInfo) => {
+  try {
+    const directions = (device as InputDeviceInfo).getCapabilities?.()
+      .facingMode;
+    if (directions?.length === 1) return directions[0];
+  } catch {
+    // Some browsers expose the labels but restrict capabilities.
+  }
+  if (/front|anterior|truedepth/i.test(device.label)) return 'user';
+  if (/back|rear|posterior|environment/i.test(device.label))
+    return 'environment';
+  return undefined;
+};
+
+const cameraOptions = (devices: MediaDeviceInfo[]): MediaDeviceOption[] => {
+  if (/iPhone/i.test(navigator.userAgent) && devices.length > 0) {
+    const directions = new Set(devices.map(cameraDirection));
+    const options = iphoneCameras.filter(
+      camera =>
+        directions.has(camera.facingMode) ||
+        (directions.has(undefined) && devices.length > 1),
+    );
+    if (options.length > 0) {
+      return options.map(({ deviceId, label }) => ({
+        deviceId,
+        label,
+        kind: 'videoinput',
+      }));
+    }
+  }
+  return devices.map(({ deviceId, label }, index) => ({
+    deviceId,
+    label: label.trim() || `Fotocamera ${index + 1}`,
+    kind: 'videoinput',
+  }));
+};
+
 export type SFrameTransformHandle = {
   setSenderKey: (epochSecret: Uint8Array, keyId: number) => void;
   setReceiverKey: (epochSecret: Uint8Array, keyId: number) => void;
@@ -744,9 +795,8 @@ export const createBrowserWebRtcAdapter = (): WebRtcAdapter => ({
     }
     const devices = await navigator.mediaDevices.enumerateDevices();
     const audioInputs: MediaDeviceOption[] = [];
-    const videoInputs: MediaDeviceOption[] = [];
+    const cameras: MediaDeviceInfo[] = [];
     let audioCounter = 1;
-    let videoCounter = 1;
 
     for (const device of devices) {
       if (!device.deviceId) continue;
@@ -758,15 +808,10 @@ export const createBrowserWebRtcAdapter = (): WebRtcAdapter => ({
         });
         audioCounter += 1;
       } else if (device.kind === 'videoinput') {
-        videoInputs.push({
-          deviceId: device.deviceId,
-          label: device.label.trim() || `Fotocamera ${videoCounter}`,
-          kind: 'videoinput',
-        });
-        videoCounter += 1;
+        cameras.push(device);
       }
     }
-    return { audioInputs, videoInputs };
+    return { audioInputs, videoInputs: cameraOptions(cameras) };
   },
   createSpeakingMonitor: createSharedSpeakingMonitor,
 });

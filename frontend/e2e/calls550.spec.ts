@@ -120,3 +120,168 @@ test('#9 · orientamento, menu e comandi restano utilizzabili', async ({
     await button(mobile, 'Espandi schermata chiamata').tap();
   });
 });
+
+const lenses = [
+  'Fotocamera anteriore',
+  'Fotocamera posteriore',
+  'Fotocamera ultra-grandangolare posteriore',
+  'Fotocamera teleobiettivo posteriore',
+  'Fotocamera doppia posteriore',
+  'Fotocamera tripla posteriore',
+  'Fotocamera TrueDepth anteriore',
+];
+
+const simulateCameras = async (page: Page) => {
+  await page.addInitScript(labels => {
+    const devices = navigator.mediaDevices;
+    const enumerate = devices.enumerateDevices.bind(devices);
+    const acquire = devices.getUserMedia.bind(devices);
+    const cameras = labels.map((label, index) => {
+      const facingMode = label.endsWith('anteriore') ? 'user' : 'environment';
+      const data = {
+        kind: 'videoinput',
+        label,
+        groupId: facingMode,
+        deviceId: 'camera-' + index,
+      };
+      return { data, facingMode };
+    });
+    devices.enumerateDevices = async () => [
+      ...(await enumerate()).filter(d => d.kind !== 'videoinput'),
+      ...cameras.map(
+        ({ data, facingMode }) =>
+          ({
+            ...data,
+            toJSON: () => data,
+            getCapabilities: () => ({ facingMode: [facingMode] }),
+          }) as InputDeviceInfo,
+      ),
+    ];
+    const value = (constraint?: ConstrainDOMString) => {
+      const preferred =
+        typeof constraint === 'object' && !Array.isArray(constraint)
+          ? (constraint.exact ?? constraint.ideal)
+          : constraint;
+      return Array.isArray(preferred) ? preferred[0] : preferred;
+    };
+    devices.getUserMedia = async (options = {}) => {
+      if (!options.video) return acquire(options);
+      const { facingMode, deviceId, ...constraints } =
+        options.video === true ? {} : options.video;
+      const wanted = value(deviceId);
+      const camera = cameras.find(c =>
+        wanted
+          ? c.data.deviceId === wanted
+          : c.facingMode === (value(facingMode) ?? 'user'),
+      );
+      if (!camera)
+        throw new DOMException('Unknown lens', 'OverconstrainedError');
+      const stream = await acquire({ ...options, video: constraints });
+      const track = stream.getVideoTracks()[0];
+      const settings = track.getSettings.bind(track);
+      Object.defineProperty(track, 'label', { value: camera.data.label });
+      track.getSettings = () => ({
+        ...settings(),
+        deviceId: camera.data.deviceId,
+        groupId: camera.data.groupId,
+        facingMode: camera.facingMode,
+      });
+      return stream;
+    };
+  }, lenses);
+};
+
+const liveLens = (page: Page) =>
+  region(page)
+    .locator('video')
+    .evaluateAll(videos =>
+      videos.flatMap(video => {
+        const stream = (video as HTMLVideoElement).srcObject;
+        if (!(stream instanceof MediaStream)) return [];
+        return stream
+          .getVideoTracks()
+          .filter(track => track.readyState === 'live')
+          .map(track => track.getSettings().facingMode)
+          .filter(Boolean);
+      }),
+    );
+
+// Read the public dialog bounds on every animation frame, including as the device list grows.
+const watchDialog = async (page: Page) =>
+  page.evaluateHandle(() => {
+    const overruns: {
+      left: number;
+      top: number;
+      right: number;
+      bottom: number;
+    }[] = [];
+    let frame: number;
+    const sample = () => {
+      const dialog = document.querySelector('[role="dialog"], dialog[open]');
+      if (
+        dialog &&
+        dialog.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true })
+      ) {
+        const { left, top, right, bottom } = dialog.getBoundingClientRect();
+        if (left < 0 || top < 0 || right > innerWidth || bottom > innerHeight) {
+          overruns.push({ left, top, right, bottom });
+        }
+      }
+      frame = requestAnimationFrame(sample);
+    };
+    sample();
+    return async () => {
+      await new Promise(resolve =>
+        requestAnimationFrame(() => requestAnimationFrame(resolve)),
+      );
+      cancelAnimationFrame(frame);
+      return overruns;
+    };
+  });
+
+test('#11 · iPhone consente di alternare due direzioni, desktop mantiene tutti gli obiettivi', async ({
+  browser,
+}) => {
+  // Given identical seven-lens rigs and real synthetic media tracks on both peers.
+  await videoCall(
+    browser,
+    async (mobile, desktop) => {
+      // When both users open the device selector.
+      await button(desktop, 'Dispositivi audio e video').click();
+      const boundsDuringOpening = await watchDialog(mobile);
+      await button(mobile, 'Dispositivi audio e video').click();
+      const laptop = desktop.getByRole('dialog');
+      const phone = mobile.getByRole('dialog');
+      // Then desktop keeps each device, while the phone presents just the two directions.
+      for (const name of lenses)
+        await expect(
+          laptop.getByRole('button', { name, exact: true }),
+        ).toBeVisible();
+      const choices = phone
+        .getByRole('button')
+        .filter({ hasNotText: /audio/i });
+      await expect(choices).toHaveCount(2);
+      await onScreen(phone);
+      await mobile.keyboard.press('Escape');
+      await expect(phone).toBeHidden();
+      await expect(button(mobile, 'Dispositivi audio e video')).toBeFocused();
+      await button(mobile, 'Dispositivi audio e video').tap();
+      await expect(choices).toHaveCount(2);
+      await onScreen(phone);
+      expect(await boundsDuringOpening.evaluate(stop => stop())).toEqual([]);
+      await boundsDuringOpening.dispose();
+      await expect.poll(() => liveLens(mobile)).toEqual(['user']);
+      await phone.getByRole('button', { name: /posteriore/i }).tap();
+      await expect.poll(() => liveLens(mobile)).toEqual(['environment']);
+      if (!(await phone.isVisible()))
+        await button(mobile, 'Dispositivi audio e video').tap();
+      await phone.getByRole('button', { name: /frontal|anteriore/i }).tap();
+      await expect.poll(() => liveLens(mobile)).toEqual(['user']);
+      await mobile.keyboard.press('Escape');
+      await desktop.keyboard.press('Escape');
+    },
+    async (...pages) => {
+      await Promise.all(pages.map(simulateCameras));
+    },
+  );
+});

@@ -821,6 +821,9 @@ const CallStage = ({
         supportsScreenShare={supportsScreenShare}
         hasDevicesMenu={hasDevicesMenu}
         devicesOpen={devicesOpen}
+        devicesLoading={
+          onRequestDevices !== undefined && availableDevices === undefined
+        }
         audioInputs={audioInputs}
         videoInputs={videoInputs}
         selectedAudioDeviceId={selectedAudioDeviceId}

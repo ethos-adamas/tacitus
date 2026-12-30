@@ -39,6 +39,7 @@ const DeviceOptionButton = ({
 
 export type CallDeviceSettingsPopoverProps = {
   open: boolean;
+  loading?: boolean;
   audioInputs: readonly MediaDeviceOption[];
   videoInputs: readonly MediaDeviceOption[];
   selectedAudioDeviceId?: string;
@@ -48,8 +49,11 @@ export type CallDeviceSettingsPopoverProps = {
   onSelectVideoDevice?: (deviceId: string) => void;
 };
 
+const keepFocusOnTrigger = (event: Event) => event.preventDefault();
+
 export const CallDeviceSettingsPopover = ({
   audioInputs,
+  loading = false,
   onOpenChange,
   onSelectAudioDevice,
   onSelectVideoDevice,
@@ -64,14 +68,20 @@ export const CallDeviceSettingsPopover = ({
         type="button"
         variant="secondary"
         className="icon-button call-control-button"
+        aria-busy={open && loading}
         aria-label="Dispositivi audio e video"
         title="Dispositivi audio e video">
         <Settings2 size={20} aria-hidden="true" />
       </Button>
     </PopoverTrigger>
-    <PopoverPortal>
+    {/* Position the complete list from scratch instead of growing the
+        loading panel at coordinates measured for a single line of text. */}
+    <PopoverPortal key={loading ? 'loading' : 'devices'}>
       <PopoverContent
         className="call-device-popover"
+        aria-label="Dispositivi"
+        onOpenAutoFocus={loading ? keepFocusOnTrigger : undefined}
+        onCloseAutoFocus={loading ? keepFocusOnTrigger : undefined}
         side="top"
         sideOffset={8}
         align="center">
@@ -102,7 +112,12 @@ export const CallDeviceSettingsPopover = ({
             ))}
           </div>
         )}
-        {audioInputs.length === 0 && videoInputs.length === 0 && (
+        {loading && (
+          <p className="call-device-empty" role="status">
+            Ricerca dispositivi…
+          </p>
+        )}
+        {!loading && audioInputs.length === 0 && videoInputs.length === 0 && (
           <p className="call-device-empty">
             Nessun dispositivo aggiuntivo rilevato.
           </p>

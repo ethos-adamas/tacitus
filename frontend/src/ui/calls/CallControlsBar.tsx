@@ -18,6 +18,7 @@ export type CallControlsBarProps = {
   supportsScreenShare: boolean;
   hasDevicesMenu: boolean;
   devicesOpen: boolean;
+  devicesLoading?: boolean;
   audioInputs: readonly MediaDeviceOption[];
   videoInputs: readonly MediaDeviceOption[];
   selectedAudioDeviceId?: string;
@@ -35,6 +36,7 @@ export const CallControlsBar = ({
   audioInputs,
   audioMuto,
   condivisioneSchermoLocale,
+  devicesLoading,
   devicesOpen,
   hasDevicesMenu,
   onDevicesOpenChange,
@@ -124,6 +126,7 @@ export const CallControlsBar = ({
     {hasDevicesMenu && (
       <CallDeviceSettingsPopover
         open={devicesOpen}
+        loading={devicesLoading}
         audioInputs={audioInputs}
         videoInputs={videoInputs}
         selectedAudioDeviceId={selectedAudioDeviceId}

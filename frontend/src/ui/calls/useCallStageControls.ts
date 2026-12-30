@@ -31,12 +31,11 @@ export const useCallStageControls = () => {
   const [selectedVideoDeviceId, setSelectedVideoDeviceId] = useState<
     string | undefined
   >(undefined);
-  const mountedRef = useRef(true);
+  const deviceRequestRef = useRef(0);
 
   useEffect(() => {
-    mountedRef.current = true;
     return () => {
-      mountedRef.current = false;
+      deviceRequestRef.current += 1;
     };
   }, []);
 
@@ -75,13 +74,15 @@ export const useCallStageControls = () => {
   }, [chiamataAttiva?.vistaEspansaMobile, impostaVistaEspansaMobile]);
 
   const handleRequestDevices = useCallback(() => {
+    const request = ++deviceRequestRef.current;
+    setAvailableDevices(undefined);
     void elencaDispositivi()
+      .catch(() => ({ audioInputs: [], videoInputs: [] }))
       .then(devices => {
-        if (mountedRef.current) {
+        if (request === deviceRequestRef.current) {
           setAvailableDevices(devices);
         }
-      })
-      .catch(() => {});
+      });
   }, [elencaDispositivi]);
 
   const handleSelectAudioDevice = useCallback(

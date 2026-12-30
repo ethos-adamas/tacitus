@@ -23,6 +23,7 @@ import {
 import {
   mapDisplayMediaErrorMessage,
   mapMediaErrorMessage,
+  selectedCameraFacingMode,
   type AvailableMediaDevices,
 } from './webrtcAdapter';
 
@@ -86,6 +87,17 @@ export const acquireUserMediaWithFallback = async (
   ): Promise<MediaStream> => {
     if (!videoRequested) {
       return ctx.webrtc.getUserMedia({ audio, video: false });
+    }
+    const facingMode = selectedCameraFacingMode(videoDeviceId);
+    if (facingMode) {
+      // Never fall back to the opposite side after an explicit selection.
+      return ctx.webrtc.getUserMedia({
+        audio,
+        video: {
+          ...buildSoftVideoConstraints(),
+          facingMode: { exact: facingMode },
+        },
+      });
     }
     const videoSteps: Array<boolean | MediaTrackConstraints> = videoDeviceId
       ? [
