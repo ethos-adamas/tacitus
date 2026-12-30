@@ -29,10 +29,23 @@
   border-radius: 3px;
   padding: 1px 3px;
 }
-.message:has(.message-selection) {
+.messages:has(.message-selection) {
+  container-type: inline-size;
+  --selection-size: 44px;
+  --selection-space: calc(var(--selection-size) + 8px);
+}
+@media (min-width: 721px) and (max-width: 920px) {
+  .messages:has(.message-selection) {
+    padding-left: 12px;
+  }
+}
+.message:has(> .message-selection) {
   position: relative;
   isolation: isolate;
-  padding-right: 32px;
+  flex: none;
+  margin-right: var(--selection-space);
+  min-height: var(--selection-size);
+  justify-content: center;
   border-radius: 12px;
 }
 .message-selected {
@@ -41,18 +54,48 @@
 }
 .message .message-selection {
   position: absolute;
-  inset: 0;
-  padding: 0 6px;
+  top: 0;
+  left: calc(100cqw - var(--selection-size) - var(--saved-avatar-space, 0px));
+  padding: 0;
   z-index: 3;
-  display: flex;
-  align-items: center;
-  width: 100%;
+  display: grid;
+  place-items: center;
+  width: var(--selection-size);
   height: 100%;
   border: 0;
   background: transparent;
   cursor: pointer;
-  justify-content: flex-end;
   color: var(--focus);
+}
+.message.outgoing .message-selection {
+  left: calc(100% + var(--selection-space) - var(--selection-size));
+}
+.message-selection:focus-visible {
+  outline-offset: -4px;
+}
+/* Keep the whole row tappable without including the control in the bubble outline. */
+.message-selection::before {
+  content: '';
+  position: absolute;
+  inset: 0 0 0 auto;
+  width: 100cqw;
+}
+.message:has(> .message-selection)
+  :is(.album-gallery, .shared-contact-card, .voice-player) {
+  min-width: 0;
+  max-width: 100%;
+}
+.message:has(> .message-selection) .voice-player-waveform {
+  gap: min(1%, 2px);
+}
+.message:has(> .message-selection) .voice-player-bar {
+  min-width: 0;
+}
+.message:has(> .message-selection) .voice-player-footer {
+  flex-wrap: wrap;
+}
+.message:has(> .message-selection) .voice-player-time {
+  white-space: normal;
 }
 .message-selection svg {
   background: var(--surface);
@@ -287,9 +330,13 @@
   position: relative;
 }
 .message.saved-origin {
+  --saved-avatar-space: 46px;
+  --saved-width: calc(
+    100% - var(--saved-avatar-space) - var(--selection-space, 32px)
+  );
   position: relative;
-  margin-left: 46px;
-  max-width: min(70%, 560px, calc(100% - 78px));
+  margin-left: var(--saved-avatar-space);
+  max-width: min(70%, 560px, var(--saved-width));
   background: var(--incoming);
   border-radius: var(--radius-bubble) var(--radius-bubble) var(--radius-bubble)
     min(4px, var(--radius-bubble));
@@ -297,12 +344,12 @@
 }
 @media (max-width: 720px) {
   .message.saved-origin {
-    max-width: min(82%, calc(100% - 78px));
+    max-width: min(82%, var(--saved-width));
   }
 }
 .saved-origin .saved-source-avatar {
   position: absolute;
-  left: -46px;
+  left: calc(-1 * var(--saved-avatar-space));
   bottom: 0;
   width: 38px;
   height: 38px;
@@ -379,6 +426,9 @@ button.saved-source-name:hover {
 .saved-origin .organize-note {
   left: 100%;
   right: auto;
+}
+.message:has(> .message-selection) .organize-note {
+  display: none;
 }
 .organize-note:focus-visible {
   opacity: 1;
