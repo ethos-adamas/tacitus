@@ -20,6 +20,7 @@ import {
   type MessaggioFissato,
 } from '../../../domain/messaggi';
 import type { TacitusId } from '../../../domain/tacitusId';
+import { creaSondaggio } from '../../../domain/sondaggi';
 import {
   parseContenutoMessaggio,
   serializeContenutoMessaggio,
@@ -291,7 +292,7 @@ export const processGroupMessage = async (
                 mittenteId: payload.fromId,
                 mittenteNickname: peer.nickname,
                 testo: contenuto.question,
-                sondaggio: { opzioni: contenuto.options, voti: {} },
+                sondaggio: creaSondaggio(contenuto),
               },
             }),
           );
@@ -300,7 +301,11 @@ export const processGroupMessage = async (
         dispatch(statoCrittograficoAggiornato());
         return;
       }
-      if (contenuto.type === 'chat.edit' || contenuto.type === 'group.vote') {
+      if (
+        contenuto.type === 'chat.edit' ||
+        contenuto.type === 'group.vote' ||
+        contenuto.type === 'group.vote.clear'
+      ) {
         const { groupId, fromId } = payload;
         const gruppo = state.gruppi.perGruppo[groupId];
         const index = gruppo.messaggi.findIndex(
@@ -317,10 +322,19 @@ export const processGroupMessage = async (
                   contenuto.text,
                   message.created_at,
                 )
-              : registraVoto(target, fromId, {
-                  scelta: contenuto.option,
-                  votatoIl: message.created_at,
-                });
+              : registraVoto(
+                  target,
+                  fromId,
+                  contenuto.type === 'group.vote.clear'
+                    ? { scelta: null, votatoIl: message.created_at }
+                    : {
+                        scelta: contenuto.option,
+                        ...(contenuto.additionalOptions
+                          ? { altreScelte: contenuto.additionalOptions }
+                          : {}),
+                        votatoIl: message.created_at,
+                      },
+                );
           if (messaggio)
             dispatch(
               messaggioAggiornato({

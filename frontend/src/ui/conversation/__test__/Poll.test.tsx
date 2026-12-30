@@ -11,7 +11,10 @@ import {
 import { PollDialog } from '../PollDialog';
 import { PollBubble } from '../PollBubble';
 
-afterEach(cleanup);
+afterEach(() => {
+  cleanup();
+  vi.unstubAllGlobals();
+});
 
 const groupId = parseGroupId('6L6HB-AT5B9-4T0AJ-V7BY4-V38CPG');
 const ownId = parseTacitusId('2G2DX-6P175-0PJ6E-Q37T0-Q94YJC');
@@ -19,6 +22,14 @@ const bob = parseTacitusId('3G3DX-6P175-0PJ6E-Q37T0-Q94YJC');
 
 it('richiede almeno due scelte distinte e invia il sondaggio al Gruppo', () => {
   // Given
+  vi.stubGlobal(
+    'ResizeObserver',
+    class {
+      observe = vi.fn();
+      unobserve = vi.fn();
+      disconnect = vi.fn();
+    },
+  );
   const store = createTestStore();
   const dispatch = vi.spyOn(store, 'dispatch');
   const onOpenChange = vi.fn();

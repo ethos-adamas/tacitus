@@ -10,7 +10,7 @@ import {
   parseSondaggio,
 } from '../../domain/sondaggi';
 import { Button } from '../kit/Button';
-import { TextInput } from '../kit/Fields';
+import { CheckboxField, TextInput } from '../kit/Fields';
 import { Modal } from '../kit/Modal';
 
 type Props = {
@@ -68,7 +68,8 @@ const PollForm = ({ groupId, open, onOpenChange, onCloseAutoFocus }: Props) => {
   const id = useId();
   const [question, setQuestion] = useState('');
   const [options, setOptions] = useState(['', '']);
-  const poll = parseSondaggio(question, options);
+  const [multiple, setMultiple] = useState(false);
+  const poll = parseSondaggio(question, options, multiple);
   const duplicate =
     !poll && question.trim() && options.every(option => option.trim());
   const close = () => onOpenChange(false);
@@ -92,7 +93,7 @@ const PollForm = ({ groupId, open, onOpenChange, onCloseAutoFocus }: Props) => {
       onOpenChange={onOpenChange}
       onCloseAutoFocus={onCloseAutoFocus}
       title="Crea sondaggio"
-      description="I voti sono cifrati e associati ai membri del gruppo. Puoi scegliere una sola risposta e cambiarla."
+      description="I membri del gruppo possono vedere chi ha scelto ogni risposta."
       footer={
         <div className="dialog-actions">
           <Button type="button" onClick={close}>
@@ -137,6 +138,11 @@ const PollForm = ({ groupId, open, onOpenChange, onCloseAutoFocus }: Props) => {
             <span role="alert">Inserisci risposte diverse tra loro.</span>
           )}
         </fieldset>
+        <CheckboxField
+          label="Consenti più risposte"
+          checked={multiple}
+          onCheckedChange={setMultiple}
+        />
       </form>
     </Modal>
   );

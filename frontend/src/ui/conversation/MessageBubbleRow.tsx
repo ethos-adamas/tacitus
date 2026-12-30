@@ -157,6 +157,7 @@ export const MessageBubbleRow = memo(
                 groupId={scopeId as GroupId}
                 ownId={ownId}
                 disabled={reactionsDisabled}
+                resolveVoterName={resolveReactionAuthorName}
               />
             ) : message.album ? (
               <AlbumGallery

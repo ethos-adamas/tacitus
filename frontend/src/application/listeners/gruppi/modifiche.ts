@@ -6,7 +6,11 @@ import {
   modificaTestoGruppo,
   registraVoto,
 } from '../../../domain/modificheGruppo';
-import { parseSondaggio } from '../../../domain/sondaggi';
+import {
+  creaSondaggio,
+  parseSondaggio,
+  scegliOpzione,
+} from '../../../domain/sondaggi';
 import { generaMessaggioId } from '../../../infrastructure/secure-session/sessioniSicure';
 import { messaggioGruppoInviato } from '../../store/eventi';
 import type { StartListening } from '../../store/listenerMiddleware';
@@ -36,7 +40,11 @@ export const registerModificheGruppo = (
       const ownId = ctx.ownIdFromState(state);
       const membro = gruppo?.membri[ownId];
       if (!membro || gruppo.stato !== 'attivo') return;
-      const poll = parseSondaggio(payload.question, payload.options);
+      const poll = parseSondaggio(
+        payload.question,
+        payload.options,
+        payload.multiple,
+      );
       if (!poll) return;
       const id = generaMessaggioId();
       if (!verificaCapienzaOutbox(state.outbox, id, dispatch)) return;
@@ -51,7 +59,7 @@ export const registerModificheGruppo = (
             mittenteId: ownId,
             mittenteNickname: membro.nickname,
             testo: poll.question,
-            sondaggio: { opzioni: poll.options, voti: {} },
+            sondaggio: creaSondaggio(poll),
           },
         }),
       );
@@ -81,13 +89,14 @@ export const registerModificheGruppo = (
       const index = gruppo.messaggi.findIndex(item => item.id === messageId);
       const target = gruppo.messaggi[index];
       if (!target?.sondaggio) return;
-      const previous = target.sondaggio.voti[ownId];
-      if (previous?.scelta === scelta) return;
-      const votatoIl = Math.max(
+      const voto = scegliOpzione(
+        target.sondaggio,
+        ownId,
+        scelta,
         ctx.ports.clock(),
-        (previous?.votatoIl ?? 0) + 1,
       );
-      const messaggio = registraVoto(target, ownId, { scelta, votatoIl });
+      if (!voto) return;
+      const messaggio = registraVoto(target, ownId, voto);
       if (!messaggio) return;
       const outboxId = `vote:${groupId}:${messageId}`;
       if (!verificaCapienzaOutbox(state.outbox, outboxId, dispatch)) return;
@@ -103,7 +112,7 @@ export const registerModificheGruppo = (
           id: outboxId,
           groupId,
           messageId,
-          creatoIl: votatoIl,
+          creatoIl: voto.votatoIl,
         }),
       );
       flushGroupOutbox(ctx, groupId, getState, dispatch);

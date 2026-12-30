@@ -1639,6 +1639,7 @@ export const registerMessaggiListeners = (
           }
           if (
             contenuto?.type === 'group.vote' ||
+            contenuto?.type === 'group.vote.clear' ||
             contenuto?.type === 'group.poll'
           ) {
             dispatch(statoCrittograficoAggiornato());

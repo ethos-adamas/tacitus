@@ -53,7 +53,7 @@ it('unisce voti indipendenti e conserva una sola scelta per ciascun Membro, anch
       voti: { [alice]: { scelta: 1, votatoIl: 100 } },
     },
   };
-  const altroDispositivo = {
+  const altroDispositivo: MessaggioGruppo = {
     ...base,
     sondaggio: {
       opzioni: ['Ora', 'Mai'],

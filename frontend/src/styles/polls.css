@@ -1,3 +1,13 @@
+.poll-form {
+  display: grid;
+  min-width: 0;
+  gap: 12px;
+}
+
+.poll-form .checkbox-field {
+  font: 500 calc(14px * var(--ui))/20px var(--font-ui);
+}
+
 .poll-form fieldset {
   display: grid;
   min-width: 0;
@@ -20,6 +30,7 @@
 
 .poll-bubble {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 8px;
   width: 340px;
   max-width: 100%;
@@ -50,7 +61,6 @@
 
 .poll-choice[aria-pressed='true'] {
   color: var(--focus);
-  font-weight: 600;
 }
 
 .poll-choice:disabled {
@@ -63,15 +73,22 @@
 }
 
 .poll-count,
+.poll-instructions,
 .poll-total {
-  color: var(--muted);
+  color: color-mix(in srgb, var(--muted) 70%, var(--text));
   font: 500 calc(12px * var(--ui))/16px var(--font-ui);
   font-variant-numeric: tabular-nums;
 }
 
+.poll-count {
+  min-width: 68px;
+  text-align: right;
+  white-space: nowrap;
+}
+
 .poll-bar {
   grid-column: 2 / -1;
-  height: 4px;
+  height: 5px;
   overflow: hidden;
   border-radius: var(--radius-pill);
   background: color-mix(in srgb, currentColor 12%, transparent);
@@ -80,16 +97,60 @@
 .poll-bar > span {
   display: block;
   height: 100%;
-  background: var(--secure);
+  background: var(--focus);
+  transform-origin: left center;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .poll-bar > span {
+    transition: transform 360ms cubic-bezier(0.22, 0.65, 0.28, 1);
+  }
 }
 
 .poll-total {
   display: flex;
   flex-wrap: wrap;
+  justify-content: space-between;
   gap: 4px;
   align-items: center;
+  border-top: 1px solid color-mix(in srgb, currentColor 18%, transparent);
+  margin-bottom: -6px;
 }
 
-.poll-total span + span {
-  margin-left: auto;
+.poll-details {
+  height: 44px;
+  padding: 0 4px;
+  font: 600 calc(13px * var(--ui))/18px var(--font-ui);
+}
+
+.poll-details[aria-expanded='true'] svg {
+  transform: rotate(180deg);
+}
+
+.poll-voters:not([hidden]) {
+  display: grid;
+  gap: 12px;
+  font: 400 calc(13px * var(--ui))/18px var(--font-ui);
+}
+
+.poll-voters ul {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 14px;
+  list-style: none;
+  margin: 6px 0 0;
+  padding: 0;
+}
+
+.poll-voters li {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.poll-voters .avatar {
+  width: 24px;
+  height: 24px;
+  font: 600 calc(12px * var(--ui))/16px var(--font-ui);
 }

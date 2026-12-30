@@ -4,7 +4,7 @@ import {
   type MessaggioGruppo,
 } from './gruppi';
 import { modificaPiuRecente } from './messaggi';
-import { votoPiuRecente, votoValido, type Voto } from './sondaggi';
+import { aggiornaVoto, type AggiornamentoVoto } from './sondaggi';
 import type { TacitusId } from './tacitusId';
 
 export const modificaTestoGruppo = (
@@ -29,20 +29,9 @@ export const modificaTestoGruppo = (
 export const registraVoto = (
   messaggio: MessaggioGruppo,
   autoreId: TacitusId,
-  voto: Voto,
+  voto: AggiornamentoVoto,
 ): MessaggioGruppo | undefined => {
-  const { sondaggio } = messaggio;
-  if (
-    !sondaggio ||
-    !votoValido(sondaggio, voto) ||
-    !votoPiuRecente(sondaggio.voti[autoreId], voto)
-  )
-    return undefined;
-  return {
-    ...messaggio,
-    sondaggio: {
-      ...sondaggio,
-      voti: { ...sondaggio.voti, [autoreId]: voto },
-    },
-  };
+  if (!messaggio.sondaggio) return undefined;
+  const sondaggio = aggiornaVoto(messaggio.sondaggio, autoreId, voto);
+  return sondaggio ? { ...messaggio, sondaggio } : undefined;
 };

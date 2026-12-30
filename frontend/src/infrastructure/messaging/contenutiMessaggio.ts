@@ -1,7 +1,12 @@
 import { MAX_GROUP_MENTIONS } from '../../domain/gruppi';
 import type { FotoProfilo } from '../../domain/fotoProfilo';
 import { parseFotoProfilo } from '../identity/fotoProfiloCodec';
-import { MAX_POLL_OPTIONS, parseSondaggio } from '../../domain/sondaggi';
+import {
+  altreScelteValide,
+  MAX_POLL_OPTIONS,
+  parseSondaggio,
+  type NuovoSondaggio,
+} from '../../domain/sondaggi';
 import {
   isValidPinTargetMessageId,
   isValidReactionEmoji,
@@ -35,8 +40,14 @@ export type ContenutoMessaggio =
   | AttachmentManifest
   | { type: 'profile.photo'; foto: FotoProfilo }
   | { type: 'chat.edit'; targetMessageId: string; text: string }
-  | { type: 'group.poll'; question: string; options: string[] }
-  | { type: 'group.vote'; targetMessageId: string; option: number }
+  | ({ type: 'group.poll' } & NuovoSondaggio)
+  | {
+      type: 'group.vote';
+      targetMessageId: string;
+      option: number;
+      additionalOptions?: number[];
+    }
+  | { type: 'group.vote.clear'; targetMessageId: string }
   | {
       type: 'chat.reply';
       text: string;
@@ -156,18 +167,26 @@ const parseKnownContenuto = (
       return { type: 'chat.edit', targetMessageId, text };
     }
     case 'group.poll': {
-      const poll = parseSondaggio(item.question, item.options);
+      const poll = parseSondaggio(item.question, item.options, item.multiple);
       if (!poll) return invalidContent();
       return { type: 'group.poll', ...poll };
     }
+    case 'group.vote.clear':
     case 'group.vote': {
       const targetMessageId = stringOf(item.targetMessageId);
       if (!isValidPinTargetMessageId(targetMessageId)) return invalidContent();
-      return {
-        type: 'group.vote',
-        targetMessageId,
-        option: integerInRange(item.option, 0, MAX_POLL_OPTIONS - 1),
-      };
+      if (item.type === 'group.vote.clear') {
+        if (item.option !== undefined || item.additionalOptions !== undefined)
+          return invalidContent();
+        return { type: item.type, targetMessageId };
+      }
+      const option = integerInRange(item.option, 0, MAX_POLL_OPTIONS - 1);
+      const { additionalOptions } = item;
+      if (additionalOptions === undefined)
+        return { type: item.type, targetMessageId, option };
+      if (!altreScelteValide(option, additionalOptions, MAX_POLL_OPTIONS))
+        return invalidContent();
+      return { type: item.type, targetMessageId, option, additionalOptions };
     }
     case 'chat.reply': {
       const text = stringOf(item.text).trim();

@@ -1,6 +1,7 @@
 import { createAction } from '@reduxjs/toolkit';
 import type { GroupId } from '../../domain/gruppi';
 import type { OperazioneSync } from '../../domain/sincronizzazioneDispositivi';
+import type { NuovoSondaggio } from '../../domain/sondaggi';
 import type { TacitusId } from '../../domain/tacitusId';
 
 export type EditTarget =
@@ -14,11 +15,9 @@ export const modificaRichiesta = createAction<{
   testo: string;
 }>('messaggi/modificaRichiesta');
 
-export const sondaggioRichiesto = createAction<{
-  groupId: GroupId;
-  question: string;
-  options: string[];
-}>('gruppi/sondaggioRichiesto');
+export const sondaggioRichiesto = createAction<
+  NuovoSondaggio & { groupId: GroupId }
+>('gruppi/sondaggioRichiesto');
 
 export const votoRichiesto = createAction<{
   groupId: GroupId;

@@ -124,12 +124,16 @@ const contenutoAggiornamento = (
   ownId: TacitusId,
 ): ContenutoMessaggio | undefined => {
   if (item.kind === 'gruppo.voto') {
+    if (target.sondaggio?.ritiri?.[ownId] === item.creatoIl) {
+      return { type: 'group.vote.clear', targetMessageId: target.id };
+    }
     const voto = target.sondaggio?.voti[ownId];
     if (voto?.votatoIl !== item.creatoIl) return undefined;
     return {
       type: 'group.vote',
       targetMessageId: target.id,
       option: voto.scelta,
+      ...(voto.altreScelte ? { additionalOptions: voto.altreScelte } : {}),
     };
   }
   if (target.mittenteId !== ownId || target.direzione !== 'inviato')
@@ -139,6 +143,7 @@ const contenutoAggiornamento = (
       type: 'group.poll',
       question: target.testo,
       options: target.sondaggio.opzioni,
+      ...(target.sondaggio.multipla ? { multiple: true } : {}),
     };
   }
   if (
