@@ -1181,10 +1181,34 @@ test.describe('Tacitus 4.1.0 — Distributed Multi-Peer WebRTC & Media-Frame Ver
         spotlightBounds.main.top,
         'Spotlight main top must stay inside .call-stage',
       ).toBeGreaterThanOrEqual(spotlightBounds.stage.top - 1);
-      expect(
-        spotlightBounds.main.bottom,
-        'Spotlight main bottom must sit above .call-spotlight-strip without overlapping controls',
-      ).toBeLessThanOrEqual(spotlightBounds.strip.top + 1);
+      expect(spotlightBounds.main.left).toBeGreaterThanOrEqual(
+        spotlightBounds.stage.left - 1,
+      );
+      expect(spotlightBounds.main.bottom).toBeLessThanOrEqual(
+        spotlightBounds.controls.top + 1,
+      );
+      expect(spotlightBounds.strip.top).toBeGreaterThanOrEqual(
+        spotlightBounds.stage.top - 1,
+      );
+      expect(spotlightBounds.strip.right).toBeLessThanOrEqual(
+        spotlightBounds.stage.right + 1,
+      );
+      expect(spotlightBounds.strip.left).toBeGreaterThanOrEqual(
+        spotlightBounds.stage.left - 1,
+      );
+      expect(spotlightBounds.strip.width).toBeGreaterThan(40);
+      expect(spotlightBounds.strip.height).toBeGreaterThan(40);
+      if (mobile) {
+        expect(
+          spotlightBounds.main.right,
+          'The highlighted tile must stay to the left of the mobile participant strip',
+        ).toBeLessThanOrEqual(spotlightBounds.strip.left + 1);
+      } else {
+        expect(
+          spotlightBounds.main.bottom,
+          'Spotlight main bottom must sit above .call-spotlight-strip without overlapping controls',
+        ).toBeLessThanOrEqual(spotlightBounds.strip.top + 1);
+      }
       expect(
         spotlightBounds.strip.bottom,
         'Spotlight strip bottom must stay above .call-controls',

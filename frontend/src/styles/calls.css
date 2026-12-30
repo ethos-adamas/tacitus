@@ -1330,6 +1330,171 @@
   }
 }
 
+/* Use the space between the header and controls, including when a phone
+   rotates beyond the single-column conversation breakpoint. */
+@media (max-width: 720px), (pointer: coarse) and (max-width: 1024px) {
+  .call-stage:not(.expanded) {
+    flex-shrink: 1;
+    min-height: 0;
+    container: call-dock / inline-size;
+  }
+
+  .call-grid-scroll {
+    container: call-video / size;
+  }
+
+  /* The largest square fits in one, two or three lines along the longer
+     axis. Include a trailing gap in both axes, then remove it per tile. */
+  .call-stage .call-grid:not(:has(> .is-screen-share)) {
+    --tile-gap: 8px;
+    --long: calc(100cqmax + var(--tile-gap));
+    --short: calc(100cqmin + var(--tile-gap));
+    --pitch: max(
+      min(var(--short), var(--long) / var(--tile-count, 1)),
+      min(var(--short) / 2, var(--long) / var(--paired-lines, 1)),
+      var(--short) / 3
+    );
+    --tile-size: clamp(88px, var(--pitch) - var(--tile-gap), 100cqw);
+    display: flex;
+    flex: none;
+    flex-wrap: wrap;
+    gap: var(--tile-gap);
+    justify-content: center;
+    align-content: center;
+    height: auto;
+    min-height: 100%;
+  }
+
+  .call-grid[data-count='2'] {
+    --tile-count: 2;
+  }
+
+  .call-grid[data-count='3'] {
+    --tile-count: 3;
+    --paired-lines: 2;
+  }
+
+  .call-grid[data-count='4'] {
+    --tile-count: 4;
+    --paired-lines: 2;
+  }
+
+  .call-grid[data-count='5'] {
+    --tile-count: 5;
+    --paired-lines: 3;
+  }
+
+  .call-grid[data-count='6'] {
+    --tile-count: 6;
+    --paired-lines: 3;
+  }
+
+  .call-grid[data-count='7'] {
+    --tile-count: 7;
+    --paired-lines: 4;
+  }
+
+  .call-grid[data-count='8'] {
+    --tile-count: 8;
+    --paired-lines: 4;
+  }
+
+  .call-grid:not(:has(> .is-screen-share)) > .call-tile {
+    flex: none;
+    width: var(--tile-size);
+    height: var(--tile-size);
+    container: call-tile / inline-size;
+  }
+
+  @container call-tile (width < 124px) {
+    .call-tile-volume-badge {
+      display: none;
+    }
+
+    .call-grid .call-tile-actions {
+      top: 4px;
+      right: 4px;
+    }
+
+    .call-grid .call-tile-volume-trigger,
+    .call-grid .call-tile-menu-trigger {
+      width: 32px;
+      min-width: 32px;
+      height: 32px;
+      min-height: 32px;
+      padding: 0;
+    }
+
+    .call-tile-pill {
+      left: 4px;
+      bottom: 4px;
+      max-width: calc(100% - 8px);
+    }
+
+    .call-tile-connecting {
+      flex-shrink: 1;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+  }
+
+  /* Keep the shared screen tall in landscape, with a scrollable strip
+     beside it instead of spending most of the height on thumbnails. */
+  @container call-video (aspect-ratio > 3 / 2) {
+    .call-spotlight-layout {
+      flex-direction: row;
+    }
+
+    .call-spotlight-strip {
+      flex-direction: column;
+      padding: 0 0 0 8px;
+      overflow: hidden auto;
+      overscroll-behavior: contain;
+    }
+
+    .call-stage.expanded .call-spotlight-strip > .call-tile {
+      width: clamp(120px, 24cqw, 160px);
+      height: clamp(74px, 50cqh - 4px, 96px);
+      min-height: 74px;
+    }
+  }
+
+  /* Docked calls must share the conversation with the composer. */
+  @media (min-width: 480px) and (max-height: 500px) {
+    .call-stage:not(.expanded) {
+      display: grid;
+      grid-template-columns: minmax(0, 1fr) auto;
+      grid-template-rows: minmax(0, 1fr) 44px 12px;
+      gap: 4px 8px;
+      padding-block: 4px;
+      align-items: center;
+    }
+
+    .call-stage:not(.expanded) .call-grid-scroll {
+      grid-area: 1 / 1 / 2 / -1;
+      max-height: 100%;
+    }
+
+    .call-stage:not(.expanded) .call-stage-header {
+      grid-area: 2 / 1;
+    }
+
+    .call-stage:not(.expanded) .call-controls {
+      grid-area: 2 / 2;
+    }
+
+    .call-stage:not(.expanded) .call-stage-resizer {
+      grid-area: 3 / 1 / 4 / -1;
+    }
+
+    @container call-dock (width < 400px) {
+      .call-stage-count {
+        display: none;
+      }
+    }
+  }
+}
+
 /* ---------- Mobile layout (<= 720px) ---------- */
 @media (max-width: 720px) {
   .call-stage {
