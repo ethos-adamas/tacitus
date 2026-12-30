@@ -117,6 +117,7 @@ body[data-ultra-privacy] .messages .message:not([data-revealed]) .message-ink {
      Removing data-revealed covers the text immediately, including on blur. */
   .messages .message[data-revealed] .message-text {
     background-image: var(--dust-0);
+    background-size: var(--dust-size);
     background-position: var(--dust-offset, 0 0);
   }
   .messages .message[data-revealed] .message-ink {
