@@ -4,6 +4,8 @@ import {
   MAX_STICKER_BYTES,
   type AllegatoFile,
 } from '../../domain/messaggi';
+import { reactionDigest } from '../../domain/tacitusReactions';
+import { toBase64Url } from '../encoding/base64Url';
 
 const pngSignature = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a];
 
@@ -77,13 +79,21 @@ export const stickerMimeType = (
   }
 };
 
-export const validStickerContent = (
+export const validReactionVideo = async (name: string, bytes: Uint8Array) => {
+  const digest = reactionDigest(name, bytes.length);
+  if (!digest) return false;
+  const actual = await crypto.subtle.digest('SHA-256', new Uint8Array(bytes));
+  return toBase64Url(new Uint8Array(actual)) === digest;
+};
+
+export const validStickerContent = async (
   file: AllegatoFile,
   bytes: Uint8Array,
-): boolean => {
+): Promise<boolean> => {
   const kind = fileKind(file);
-  return (
-    (kind !== 'sticker' && kind !== 'gif') ||
-    (bytes.length === file.size && stickerMimeType(bytes) === file.mimeType)
-  );
+  if (kind !== 'sticker' && kind !== 'gif') return true;
+  if (bytes.length !== file.size) return false;
+  if (kind === 'gif' && file.mimeType === 'video/mp4')
+    return validReactionVideo(file.name, bytes);
+  return stickerMimeType(bytes) === file.mimeType;
 };

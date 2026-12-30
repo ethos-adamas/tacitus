@@ -1,5 +1,6 @@
 import { piuRecente, type Organizzazione } from './organizzazione';
 import { parseTacitusId, type TacitusId } from './tacitusId';
+import { reactionDigest } from './tacitusReactions';
 import { unisciVoti, type Sondaggio } from './sondaggi';
 
 export const MAX_MESSAGE_LENGTH = 4_000;
@@ -37,6 +38,7 @@ export type AllegatoFile = {
   mimeType: string;
   size: number;
   kind?: FileKind;
+  reaction?: true;
 };
 
 const inlineVideoTypes = new Set([
@@ -68,11 +70,19 @@ const validFileKind = (
   }
 };
 
+// A 5.4 reader keeps the video and drops the optional marker. Never infer
+// autoplay from a filename alone. The content adapter also checks the digest.
+const isReactionVideo = (file: Omit<AllegatoFile, 'id'>) =>
+  file.reaction === true &&
+  file.kind === 'video' &&
+  file.mimeType === 'video/mp4' &&
+  !!reactionDigest(file.name, file.size);
+
 // 5.3 stored only the picker's name and MIME. An explicit document always
 // keeps its presentation, even when its name resembles an old sticker.
 export const fileKind = (file: Omit<AllegatoFile, 'id'>): FileKind => {
   const { kind, mimeType, name, size } = file;
-  if (kind) return kind;
+  if (kind) return isReactionVideo(file) ? 'gif' : kind;
   if (validFileKind('gif', mimeType, size)) return 'gif';
   if (inlineVideoTypes.has(mimeType)) return 'video';
   if (
@@ -89,7 +99,10 @@ export const fileKind = (file: Omit<AllegatoFile, 'id'>): FileKind => {
 export const requiresMediaConsent = (file?: AllegatoFile): boolean => {
   if (!file) return true;
   const kind = fileKind(file);
-  if (kind === 'sticker' || kind === 'gif') return false;
+  if (kind === 'sticker' || kind === 'gif')
+    return (
+      !isReactionVideo(file) && !validFileKind(kind, file.mimeType, file.size)
+    );
   const mime = file.mimeType.toLowerCase();
   return (
     mime.startsWith('video/') ||
@@ -308,9 +321,16 @@ export const parseAllegatoFile = (value: unknown): AllegatoFile | undefined => {
   ) {
     return undefined;
   }
-  if (kind === undefined) return { id, name, mimeType, size };
+  if (kind === undefined)
+    return value.reaction === undefined
+      ? { id, name, mimeType, size }
+      : undefined;
   if (!validFileKind(kind, mimeType, size)) return undefined;
-  return { id, name, mimeType, size, kind };
+  const file: AllegatoFile = { id, name, mimeType, size, kind };
+  if (value.reaction === undefined) return file;
+  if (value.reaction !== true) return undefined;
+  const marked = { ...file, reaction: true as const };
+  return isReactionVideo(marked) ? marked : undefined;
 };
 
 const parseOptionalSharedContact = (
@@ -690,7 +710,10 @@ export const unisciMessaggiCronologici = <
       if (
         item.file?.kind &&
         existing.file &&
-        !existing.file.kind &&
+        (!existing.file.kind ||
+          (existing.file.kind === 'video' &&
+            !existing.file.reaction &&
+            isReactionVideo(item.file))) &&
         existing.file.id === item.file.id &&
         existing.file.name === item.file.name &&
         existing.file.mimeType === item.file.mimeType &&

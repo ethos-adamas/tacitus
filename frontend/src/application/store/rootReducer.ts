@@ -15,6 +15,7 @@ import { dispositiviReducer } from './dispositiviSlice';
 import { statoApplicazioneBloccato } from './eventi';
 import { feedbackReducer } from './feedbackSlice';
 import { fotoProfiloReducer } from './fotoProfiloSlice';
+import { gifReducer } from './gifSlice';
 import { gruppiReducer } from './gruppiSlice';
 import { identitaLocaleReducer } from './identitaLocaleSlice';
 import { messaggiSalvatiReducer } from './messaggiSalvatiSlice';
@@ -40,6 +41,7 @@ const reducers = {
   dispositivi: dispositiviReducer,
   feedback: feedbackReducer,
   fotoProfilo: fotoProfiloReducer,
+  gif: gifReducer,
   gruppi: gruppiReducer,
   identitaLocale: identitaLocaleReducer,
   messaggiSalvati: messaggiSalvatiReducer,

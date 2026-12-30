@@ -1,9 +1,9 @@
-import { useEffect, useRef, useState } from 'react';
+import { memo, useEffect, useRef, useState } from 'react';
 import { ImageOff } from 'lucide-react';
-import { readStickerFile } from '../../application/hooks/useStickerLibrary';
 import { isGif } from '../../domain/sticker';
 import { paintSticker } from '../../infrastructure/media/sticker';
 import type { Choice } from './stickerCatalog';
+import { readPickerFile } from './stickerSelection';
 
 const callbacks = new WeakMap<Element, (visible: boolean) => void>();
 let observer: IntersectionObserver | undefined;
@@ -71,6 +71,7 @@ const ImportedSticker = ({ item, draft }: { item: Choice; draft?: File }) => {
   const [visible, setVisible] = useState(false);
   const [src, setSrc] = useState<string>();
   const [failed, setFailed] = useState(false);
+  const fail = () => setFailed(true);
   useEffect(() => onVisible(ref.current!, setVisible), []);
   useEffect(() => {
     if (!visible) return;
@@ -84,7 +85,7 @@ const ImportedSticker = ({ item, draft }: { item: Choice; draft?: File }) => {
     };
     if (draft) show(draft);
     else
-      void readStickerFile(item)
+      void readPickerFile(item)
         .then(show)
         .catch(() => {
           if (active) setFailed(true);
@@ -97,21 +98,42 @@ const ImportedSticker = ({ item, draft }: { item: Choice; draft?: File }) => {
   }, [item, draft, visible]);
   return (
     <span ref={ref} className="sticker-image">
-      {visible && src && <img alt="" src={src} draggable={false} />}
+      {!failed &&
+        visible &&
+        src &&
+        (item.mimeType === 'video/mp4' ? (
+          <video
+            aria-hidden="true"
+            src={src}
+            muted
+            autoPlay
+            loop
+            playsInline
+            disablePictureInPicture
+            onError={fail}
+          />
+        ) : (
+          <img alt="" src={src} draggable={false} onError={fail} />
+        ))}
       {failed && <ImageOff size={20} aria-label="Anteprima non disponibile" />}
     </span>
   );
 };
 
-export const StickerImage = ({
-  item,
-  draft,
-}: {
-  item: Choice;
-  draft?: File;
-}) =>
+const Preview = ({ item, draft }: { item: Choice; draft?: File }) =>
   item.symbol ? (
     <IllustratedSticker item={item} symbol={item.symbol} />
   ) : (
     <ImportedSticker item={item} draft={draft} />
   );
+
+// Results arrive progressively. Do not restart the decoder, decrypt a second
+// copy or reset an animation when a neighbouring tile becomes available.
+export const StickerImage = memo(
+  Preview,
+  (before, after) =>
+    before.item.id === after.item.id &&
+    before.draft === after.draft &&
+    ('source' in before.item ? before.item.source : undefined) ===
+      ('source' in after.item ? after.item.source : undefined),
+);

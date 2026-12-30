@@ -235,8 +235,9 @@ export const storeCompletedAttachment = async (
     }
     signal.throwIfAborted();
     if (manifest.file) {
-      if (!job.upload && !validStickerContent(manifest.file, bytes))
+      if (!job.upload && !(await validStickerContent(manifest.file, bytes)))
         throw new DOMException('Sticker o GIF non validi.', 'DataError');
+      signal.throwIfAborted();
       await saveFile(identity, scopeId, manifest.file, bytes, job);
     } else {
       let offset = 0;

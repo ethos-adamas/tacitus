@@ -94,7 +94,9 @@ const VisibleMedia = ({
         return local();
       });
       if (disposed) return;
-      if (!validStickerContent(file, loaded.bytes)) {
+      const valid = await validStickerContent(file, loaded.bytes);
+      if (disposed) return;
+      if (!valid) {
         setPreview('invalid');
         return;
       }
@@ -117,6 +119,8 @@ const VisibleMedia = ({
   }, [attempt, file, hasLinkedDevices, kind, scopeId]);
   const measure = ({ currentTarget }: SyntheticEvent<HTMLImageElement>) =>
     onAspectRatio(currentTarget.naturalWidth / currentTarget.naturalHeight);
+  const measureVideo = ({ currentTarget }: SyntheticEvent<HTMLVideoElement>) =>
+    onAspectRatio(currentTarget.videoWidth / currentTarget.videoHeight);
   const fail = () => setPreview('invalid');
   const retry = () => {
     setPreview('opening');
@@ -140,6 +144,20 @@ const VisibleMedia = ({
         source={preview.video}
         downloadName={file.name}
         onAspectRatio={onAspectRatio}
+      />
+    );
+  if (kind === 'gif' && file.mimeType === 'video/mp4')
+    return (
+      <video
+        src={preview.image}
+        aria-label="GIF"
+        muted
+        autoPlay
+        loop
+        playsInline
+        disablePictureInPicture
+        onLoadedMetadata={measureVideo}
+        onError={fail}
       />
     );
   return (

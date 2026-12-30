@@ -21,7 +21,11 @@ export const RECENT_PER_TYPE = 15;
 export const stickerPackError = (message: string) =>
   new Error(message, { cause: 'sticker-pack' });
 
-export const isGif = (item: Sticker) => item.mimeType === 'image/gif';
+export const isGif = ({ mimeType }: { mimeType: string }) =>
+  mimeType === 'image/gif' || mimeType === 'video/mp4';
+
+export const pickerFileKind = (mimeType: string) =>
+  isGif({ mimeType }) ? 'gif' : 'sticker';
 export const packBytes = (pack: StickerPack) =>
   pack.items.reduce((sum, item) => sum + item.size, 0);
 

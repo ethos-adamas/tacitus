@@ -257,7 +257,10 @@ const directFileController = createDirectOfferTransferController<
     };
   },
   saveIncoming: async (identity, peer, state) => {
-    if (!state.buffer || !validStickerContent(state.meta, state.buffer)) {
+    if (
+      !state.buffer ||
+      !(await validStickerContent(state.meta, state.buffer))
+    ) {
       throw new Error('File ricevuto non valido.');
     }
     await saveFile(identity, peer, state.meta, state.buffer);
@@ -357,7 +360,10 @@ const groupFileController = createGroupBroadcastTransferController<
     };
   },
   saveIncoming: async (identity, groupId, state, isOwnSibling) => {
-    if (!state.buffer || !validStickerContent(state.meta, state.buffer)) {
+    if (
+      !state.buffer ||
+      !(await validStickerContent(state.meta, state.buffer))
+    ) {
       throw new Error('File ricevuto nel gruppo non valido.');
     }
     await saveFile(identity, groupId, state.meta, state.buffer);

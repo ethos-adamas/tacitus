@@ -27,6 +27,7 @@
   color: #fff;
 }
 .file-preview:is(.inline-sticker, .inline-gif) img,
+.file-preview.inline-gif video,
 .video-player,
 .video-player video:not([hidden]) {
   display: block;

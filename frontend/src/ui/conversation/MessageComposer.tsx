@@ -24,6 +24,7 @@ import { useDispatch, useSelector } from '../../application/store/hooks';
 import type { GroupId } from '../../domain/gruppi';
 import type { RiferimentoRisposta } from '../../domain/messaggi';
 import type { Tema } from '../../domain/preferenze';
+import { pickerFileKind } from '../../domain/sticker';
 import type { TacitusId } from '../../domain/tacitusId';
 import { MAX_IMAGES } from '../../infrastructure/album/album';
 import type { RecordedVoiceClip } from '../../infrastructure/media/voiceRecorder';
@@ -352,11 +353,7 @@ const PhotoMessageComposer = ({
       ? handleSendFile(file, undefined, 'document')
       : handleSendFile(file);
   const handleSendSticker = (file: File) =>
-    handleSendFile(
-      file,
-      undefined,
-      file.type === 'image/gif' ? 'gif' : 'sticker',
-    );
+    handleSendFile(file, undefined, pickerFileKind(file.type));
   const shareContact: ShareContactAttachmentConfig | undefined =
     target.scope === 'salvati'
       ? undefined

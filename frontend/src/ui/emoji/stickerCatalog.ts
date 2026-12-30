@@ -1,6 +1,29 @@
-import { isGif, type Sticker, type StickerLibrary } from '../../domain/sticker';
+import type { Gif } from '../../domain/gif';
+import {
+  isGif,
+  RECENT_PER_TYPE,
+  type Sticker,
+  type StickerLibrary,
+} from '../../domain/sticker';
+import type { GifPreview } from '../../infrastructure/media/gifProxy';
 
-export type Choice = Sticker & { symbol?: string; tags?: string };
+export type Choice = (
+  | Sticker
+  | (Gif & { source: 'saved' | 'cache' | 'pending' })
+  | (Gif & { source: 'online'; file: File })
+) & { symbol?: string; tags?: string };
+
+export const gifMetadata = ({
+  id,
+  title,
+  mimeType,
+  width,
+  height,
+  size,
+}: Choice): Gif | undefined =>
+  mimeType === 'image/gif' || mimeType === 'video/mp4'
+    ? { id, title, mimeType, width, height, size }
+    : undefined;
 export type Shelf = {
   id: string;
   name: string;
@@ -77,6 +100,24 @@ const builtIn = (gif: boolean): Shelf[] =>
   }));
 
 const catalogs = { Sticker: builtIn(false), GIF: builtIn(true) };
+const illustrations = new Map(
+  catalogs.GIF.flatMap(pack =>
+    pack.items.map(item => [item.id, item] as const),
+  ),
+);
+const savedChoice = (item: Gif): Choice | [] =>
+  item.size === 0
+    ? (illustrations.get(item.id) ?? [])
+    : { ...item, source: 'saved' };
+
+type GifShelves = {
+  favorites: Gif[];
+  pendingFavorites: ReadonlySet<string>;
+  recent: Gif[];
+  cached: Gif[];
+  online: GifPreview[];
+  onlyFavorites: boolean;
+};
 const normalize = (text: string) =>
   text.toLowerCase().normalize('NFD').replace(/\p{M}/gu, '');
 
@@ -85,18 +126,64 @@ export const stickerShelves = (
   tab: MediaTab,
   query: string,
   filter: string,
+  gifs?: GifShelves,
 ): Shelf[] => {
+  const favorites: Choice[] =
+    gifs?.favorites.map(item => {
+      if (
+        gifs.pendingFavorites.has(item.id) ||
+        (!item.size && !illustrations.has(item.id))
+      )
+        return { ...item, source: 'pending' };
+      return illustrations.get(item.id) ?? { ...item, source: 'saved' };
+    }) ?? [];
+  if (gifs?.onlyFavorites)
+    return favorites.length
+      ? [{ id: 'favorites', name: 'Preferite', items: favorites }]
+      : [];
   const personal = library.packs.map(pack => ({
     ...pack,
     removable: true,
     items: pack.items.filter(item => isGif(item) === (tab === 'GIF')),
   }));
-  const shelves = [...personal, ...catalogs[tab]].filter(
+  const shelves: Shelf[] = [...personal, ...catalogs[tab]].filter(
     pack => pack.items.length,
   );
+  const byId = new Map(
+    shelves.flatMap(pack => pack.items.map(item => [item.id, item] as const)),
+  );
+  const recent = gifs?.recent.flatMap(savedChoice) ?? [];
+  const recentIds = new Set(recent.map(item => item.id));
+  for (const id of library.recent) {
+    const item = byId.get(id);
+    if (item && !recentIds.has(id) && recent.length < RECENT_PER_TYPE)
+      recent.push(item);
+  }
+  const online = new Map(
+    gifs?.online.map(
+      ({ item, file }) =>
+        [item.id, { ...item, source: 'online' as const, file }] as const,
+    ),
+  );
+  const local = new Map<string, Choice>();
+  if (gifs) {
+    for (const item of gifs.cached)
+      if (!online.has(item.id))
+        local.set(item.id, { ...item, source: 'cache' });
+    for (const item of [...favorites, ...recent]) {
+      if ('source' in item && item.source === 'pending') continue;
+      if (!byId.has(item.id) && !online.has(item.id)) local.set(item.id, item);
+    }
+    if (local.size)
+      shelves.push({
+        id: 'local',
+        name: 'Sul dispositivo',
+        items: [...local.values()],
+      });
+  }
   const search = normalize(query.trim());
   if (search || filter) {
-    return shelves
+    const matches = shelves
       .map(pack => ({
         ...pack,
         items: pack.items.filter((item: Choice) => {
@@ -110,11 +197,14 @@ export const stickerShelves = (
         }),
       }))
       .filter(pack => pack.items.length);
+    if (online.size)
+      matches.unshift({
+        id: 'online',
+        name: 'Online',
+        items: [...online.values()],
+      });
+    return matches;
   }
-  const byId = new Map(
-    shelves.flatMap(pack => pack.items.map(item => [item.id, item] as const)),
-  );
-  const recent = library.recent.flatMap(id => byId.get(id) ?? []);
   return recent.length
     ? [{ id: 'recent', name: 'Recenti', items: recent }, ...shelves]
     : shelves;

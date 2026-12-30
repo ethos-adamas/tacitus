@@ -14,6 +14,11 @@ const serve = async (
   provide: (app: Preview) => Promise<void>,
 ) => {
   const { preview } = await import('vite');
+  // Independent local runners may use separate relays, just as on CI.
+  const port = Number(process.env.TACITUS_TEST_RELAY_PORT ?? 3000);
+  if (!Number.isInteger(port) || port < 1 || port > 65_535)
+    throw new Error('Porta relay non valida');
+  const target = `http://127.0.0.1:${port}`;
   const root = await mkdtemp(join(tmpdir(), 'tacitus-origin-'));
   const dist = join(root, 'dist');
   const publish = async (version: string) => {
@@ -28,6 +33,7 @@ const serve = async (
       preview: {
         host: '127.0.0.1',
         port: 0,
+        proxy: { '/api': { target }, '/ws': { target, ws: true } },
         headers: { 'Cache-Control': 'no-cache' },
       },
       logLevel: 'error',

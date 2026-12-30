@@ -5,6 +5,7 @@ import { APP_LOCKED_ERROR_MESSAGE } from './appLockBarrier';
 import { sealedBytes } from './assetByteIndex';
 import { checkpointPrefix } from './attachmentRecord';
 import { migrateStoredAssets } from './encryptedAssetStore';
+import { gifCacheKeys } from './gifCache';
 import {
   ASSET_STORE,
   IDENTITY_STORE,
@@ -27,6 +28,7 @@ import {
   type SealValueOptions,
 } from './snapshotCodec';
 import { migrateStickerLibrary } from './stickerPacks';
+import { migrateGifLibrary } from './gifLibrary';
 
 const mergeLock = 'tacitus-merge-storage';
 
@@ -148,6 +150,7 @@ const commitMerge = async (
   };
   try {
     await migrateStickerLibrary(db, source, context, stageIndex);
+    await migrateGifLibrary(db, source, context, stageIndex);
     await migrateStoredAssets(
       db,
       source,
@@ -164,7 +167,11 @@ const commitMerge = async (
       [
         ...partitions,
         { store: IDENTITY_STORE, puts: [['current', target]] },
-        { store: SNAPSHOT_STORE, puts: [['pending-migration', migration]] },
+        {
+          store: SNAPSHOT_STORE,
+          puts: [['pending-migration', migration]],
+          deletes: gifCacheKeys,
+        },
       ],
       stagedCount,
       check,

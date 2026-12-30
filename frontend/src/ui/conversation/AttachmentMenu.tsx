@@ -22,6 +22,7 @@ import {
   UserPlus,
 } from 'lucide-react';
 import type { GroupId } from '../../domain/gruppi';
+import { pickerFileKind } from '../../domain/sticker';
 import type { TacitusId } from '../../domain/tacitusId';
 import { PHOTO_TYPES } from '../../infrastructure/album/album';
 import { Button } from '../kit/Button';
@@ -425,7 +426,7 @@ const AttachmentMenu = ({
   };
   const chooseSticker = (file: File) => {
     closeMedia();
-    onFile(file, undefined, file.type === 'image/gif' ? 'gif' : 'sticker');
+    onFile(file, undefined, pickerFileKind(file.type));
   };
   const addVideos = useCallback((files: File[], asDocument = false) => {
     setMedia(previous =>

@@ -409,7 +409,9 @@ export const prepareLocalFile = async (
         (detectedMagic === 'png' || detectedMagic === 'webp') &&
         mimeType === MAGIC_DEFAULT_MIME[detectedMagic]
       )) ||
-    (kind === 'gif' && (detectedMagic !== 'gif' || mimeType !== 'image/gif'))
+    (kind === 'gif' &&
+      mimeType !== 'video/mp4' &&
+      (detectedMagic !== 'gif' || mimeType !== 'image/gif'))
   )
     throw new Error('Formato sticker o GIF non valido.');
   const looksLikeImage =
@@ -481,8 +483,13 @@ export const prepareFileAttachment = async (
       metadata.mimeType === 'image/gif' && bytes.length <= MAX_GIF_BYTES
         ? 'gif'
         : 'document';
-  const meta = parseAllegatoFile({ id, ...metadata, kind });
-  if (!meta || !validStickerContent(meta, bytes))
+  // Keep the 5.4 video representation in every manifest and history entry.
+  const presentation =
+    kind === 'gif' && metadata.mimeType === 'video/mp4'
+      ? { kind: 'video', reaction: true }
+      : { kind };
+  const meta = parseAllegatoFile({ id, ...metadata, ...presentation });
+  if (!meta || !(await validStickerContent(meta, bytes)))
     throw new Error('Formato o dimensioni del file non validi.');
   return { id, meta, bytes };
 };
