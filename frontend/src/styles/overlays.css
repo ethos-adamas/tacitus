@@ -84,6 +84,20 @@
   z-index: 60;
 }
 
+/* A drag out of the preview must never pick up the timestamp or actions. */
+.message-context-backdrop,
+.message-context-backdrop * {
+  -webkit-user-select: none;
+  user-select: none;
+  -webkit-touch-callout: none;
+}
+
+.message-context-preview [data-selectable='true'] {
+  -webkit-user-select: text;
+  user-select: text;
+  -webkit-touch-callout: default;
+}
+
 .message-context-backdrop.desktop {
   pointer-events: none;
 }

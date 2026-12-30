@@ -2312,24 +2312,20 @@ emoji-picker {
   }
 }
 
+.messages .message-meta,
+.messages .message-reactions,
+.messages .message button {
+  -webkit-user-select: none;
+  user-select: none;
+  -webkit-touch-callout: none;
+}
+
 @media (pointer: coarse) {
   .messages .message,
-  .messages .message p,
-  .messages .message time,
-  .messages .message strong,
-  .messages .message button {
+  .messages .message * {
     -webkit-user-select: none;
     user-select: none;
     -webkit-touch-callout: none;
-  }
-
-  .message-context-preview .message,
-  .message-context-preview .message p,
-  .message-context-preview [data-selectable='true'],
-  [data-selectable='true'] {
-    -webkit-user-select: text;
-    user-select: text;
-    -webkit-touch-callout: default;
   }
 
   .album-thumb-remove {

@@ -467,10 +467,7 @@ const MessageContextMenu = ({
         />
         {pickerPanel}
         <div className="message-context-preview">
-          <article
-            data-private
-            className={`message ${side}`}
-            data-selectable="true">
+          <article data-private className={`message ${side}`}>
             {message.origine && (
               <SavedSource origin={message.origine} preview />
             )}
@@ -487,23 +484,18 @@ const MessageContextMenu = ({
                 authorName={replyQuote.authorName}
               />
             )}
-            {message.album ? (
-              albumImages && albumImages.length > 0 ? (
-                <div className="album-gallery">
-                  {albumImages.map((src, index) => (
-                    <div key={`${message.id}-${index}`} className="album-photo">
-                      <img src={src} alt={`Foto ${index + 1}`} />
-                    </div>
-                  ))}
-                </div>
-              ) : (
-                <p data-selectable="true">{estrattoRisposta(message)}</p>
-              )
-            ) : (
-              <p data-selectable="true">
-                {message.testo || estrattoRisposta(message)}
-              </p>
-            )}
+            {message.album && albumImages && albumImages.length > 0 ? (
+              <div className="album-gallery">
+                {albumImages.map((src, index) => (
+                  <div key={`${message.id}-${index}`} className="album-photo">
+                    <img src={src} alt={`Foto ${index + 1}`} />
+                  </div>
+                ))}
+              </div>
+            ) : !message.testo ? (
+              <p>{estrattoRisposta(message)}</p>
+            ) : null}
+            {message.testo && <p data-selectable="true">{message.testo}</p>}
             <time dateTime={new Date(message.creatoIl).toISOString()}>
               {formattedTime}
             </time>
