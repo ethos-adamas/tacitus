@@ -5,6 +5,7 @@ import {
   format,
   register,
   saved,
+  share,
   startChat,
 } from './input550-user.js';
 
@@ -38,6 +39,19 @@ const box = async (element: Locator) => {
   const bounds = await element.boundingBox();
   if (!bounds) throw new Error('Elemento non visibile ' + element);
   return bounds;
+};
+
+const profile = async (page: Page) => {
+  const me = saved(page);
+  const qr = share(page);
+  return {
+    row: await box(me.locator('..')),
+    profile: await box(me),
+    avatar: await box(me.locator('> *').first()),
+    nickname: await box(me.getByText('scrivente', { exact: true })),
+    qr: await box(qr),
+    qrIcon: await box(qr.locator('svg')),
+  };
 };
 
 const clip = (page: Page) =>
@@ -184,6 +198,63 @@ test('la selezione non copre il messaggio ricevuto', async ({
     const last = page.getByRole('article').getByText('Ciao', { exact: true });
     // When selecting the draft, then the received message remains visible
     await selectDraft(page, last, false);
+  } finally {
+    await friend.close();
+  }
+});
+
+test('il profilo resta centrato fino al margine inferiore in tutti i temi', async ({
+  page,
+  browser,
+  isMobile,
+}) => {
+  const height = page.viewportSize()!.height;
+  // Given the current profile and a visible contact
+  await register(page, 'scrivente');
+  const friend = await startChat(page, browser);
+  try {
+    if (isMobile)
+      await page
+        .getByRole('button', { name: 'Torna alle conversazioni' })
+        .click();
+    const contact = page
+      .getByRole('complementary')
+      .getByRole('button', { name: /^amica,/ });
+    const initial = await profile(page);
+    // When switching themes
+    for (const label of themes) {
+      await setTheme(page, label);
+      const current = await profile(page);
+      const { row, avatar, nickname, qrIcon } = current;
+      const peer = await box(contact.locator('> *').first());
+      const peerName = await box(contact.getByText('amica', { exact: true }));
+      await evidence(label, { current, peer, peerName });
+      // Then controls remain vertically centered, aligned with the conversation list, and stable across themes
+      expect(current).toEqual({
+        ...initial,
+        nickname: { ...initial.nickname, width: nickname.width },
+      });
+      expect(nickname.x + nickname.width).toBeLessThanOrEqual(current.qr.x);
+      for (const element of [
+        avatar,
+        nickname,
+        qrIcon,
+        current.profile,
+        current.qr,
+      ]) {
+        expect(
+          Math.abs(element.y + element.height / 2 - (row.y + height) / 2),
+        ).toBeLessThanOrEqual(1);
+        expect(element.y + element.height).toBeLessThanOrEqual(height);
+      }
+      expect(avatar.x + avatar.width / 2).toEqual(peer.x + peer.width / 2);
+      expect(nickname.x).toEqual(peerName.x);
+      expect(
+        Math.abs(
+          avatar.x - row.x - (row.x + row.width - qrIcon.x - qrIcon.width),
+        ),
+      ).toBeLessThanOrEqual(2);
+    }
   } finally {
     await friend.close();
   }

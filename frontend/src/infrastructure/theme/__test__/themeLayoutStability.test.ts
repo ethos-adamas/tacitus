@@ -99,10 +99,11 @@ describe('Theme and media layout stability invariants (index.css)', () => {
 
     // Then: le righe strutturali della shell hanno altezze fisse in px (mai auto/non vincolate)
     expect(appShellBlock).toMatch(
-      /grid-template-rows:\s*60px\s+minmax\(0,\s*1fr\)\s+60px\s*;/,
+      /grid-template-rows:\s*60px\s+minmax\(0,\s*1fr\)\s+60px\s+16px\s*;/,
     );
     expect(conversationTitleBlock).toMatch(/height:\s*64px\s*;/);
-    expect(localIdentityBlock).toMatch(/height:\s*60px\s*;/);
+    expect(localIdentityBlock).toMatch(/height:\s*76px\s*;/);
+    expect(localIdentityBlock).toMatch(/grid-row:\s*3\s*\/\s*-1\s*;/);
     expect(panelTitleBlock).toMatch(/height:\s*48px\s*;/);
     expect(panelTitleBlock).toMatch(/min-height:\s*48px\s*;/);
     expect(panelTitleBlock).toMatch(/padding:\s*4px\s+4px\s+4px\s+12px\s*;/);
