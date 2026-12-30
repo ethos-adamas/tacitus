@@ -1,6 +1,39 @@
 import type { Page } from '@playwright/test';
 import { button, expect, identity, sendMessage, test } from './scenarios.js';
 
+// Check every rendered frame, starting before either note is inserted. An
+// opaque placeholder may hide text while the high-density texture is prepared.
+const monitorText = (page: Page, labels: string[]) =>
+  page.evaluateHandle(labels => {
+    let frame = 0;
+    const seen = labels.map(() => false);
+    let exposed = false;
+    const sample = () => {
+      for (const note of document.querySelectorAll('article')) {
+        const text = document.createTreeWalker(note, NodeFilter.SHOW_TEXT);
+        while (text.nextNode()) {
+          const { textContent, parentElement } = text.currentNode;
+          const index = labels.findIndex(label => textContent?.includes(label));
+          if (index < 0 || !parentElement) continue;
+          seen[index] = true;
+          if (
+            parentElement.checkVisibility({
+              checkOpacity: true,
+              checkVisibilityCSS: true,
+            })
+          )
+            exposed = true;
+        }
+      }
+      frame = requestAnimationFrame(sample);
+    };
+    sample();
+    return () => {
+      cancelAnimationFrame(frame);
+      return { seen, exposed };
+    };
+  }, labels);
+
 // Read only the PNG frames. Group adjacent physical pixels by their position
 // inside a CSS pixel. Upscaling a low-resolution mask introduces a repeating
 // pattern of sharp and interpolated columns, even when the PNG itself is 3x.
@@ -52,8 +85,10 @@ const measureMask = async (page: Page, frames: Buffer[], dpr: number) =>
       }
       const slope = columns.map(col => Math.sqrt(col.slope / col.n));
       const curvature = columns.map(col => Math.sqrt(col.curvature / col.n));
-      const uniformity = (values: number[]) =>
-        Math.min(...values) / Math.max(...values);
+      const uniformity = (values: number[]) => {
+        const maximum = Math.max(...values);
+        return maximum === 0 ? 0 : Math.min(...values) / maximum;
+      };
       return {
         width,
         height,
@@ -85,6 +120,10 @@ for (const dpr of [2, 3]) {
       await page.getByRole('checkbox', { name: 'Ultra Privacy' }).check();
       await page.keyboard.press('Escape');
       await button(page, /^Messaggi salvati/).click();
+      const protection = await monitorText(page, [
+        'Prima nota riservata',
+        'Nota 0 per la riunione',
+      ]);
       await sendMessage(page, 'Prima nota riservata');
       await sendMessage(
         page,
@@ -96,9 +135,27 @@ for (const dpr of [2, 3]) {
       const hidden = page.getByRole('article', { name: /Contenuto nascosto/ });
       await expect(hidden).toHaveCount(2);
       const notes = page.getByRole('article');
+      await expect(notes.getByRole('paragraph')).toHaveCount(0);
       const box = await notes.last().boundingBox();
 
-      // When
+      // When the placeholder and the final pattern swap, a uniformly covered
+      // frame can occur even after the first textured frame. Wait for 600 ms
+      // of contrast before taking two independent, unfiltered measurements.
+      let contrastedSince: number | undefined;
+      await expect
+        .poll(
+          async () => {
+            const probe = await notes.last().screenshot({ scale: 'device' });
+            const { slope } = await measureMask(page, [probe, probe], dpr);
+            if (Math.max(...slope) > 0) contrastedSince ??= performance.now();
+            else contrastedSince = undefined;
+            return contrastedSince === undefined
+              ? 0
+              : performance.now() - contrastedSince;
+          },
+          { timeout: 5_000, intervals: [50, 75, 100] },
+        )
+        .toBeGreaterThanOrEqual(600);
       const first = await notes.last().screenshot({ scale: 'device' });
       await page.waitForTimeout(280);
       const second = await notes.last().screenshot({ scale: 'device' });
@@ -111,12 +168,19 @@ for (const dpr of [2, 3]) {
         contentType: 'image/png',
       });
       const metrics = await measureMask(page, [first, second], dpr);
+      const next = await measureMask(page, [second, first], dpr);
       await info.attach('dettagli-fisici', {
         body: JSON.stringify(metrics),
         contentType: 'application/json',
       });
 
       // Then
+      expect(await protection.evaluate(stop => stop())).toEqual({
+        seen: [true, true],
+        exposed: false,
+      });
+      await protection.dispose();
+      await expect(hidden).toHaveCount(2);
       expect(metrics.width).toBeGreaterThanOrEqual(
         Math.floor(box!.width * dpr),
       );
@@ -125,6 +189,7 @@ for (const dpr of [2, 3]) {
       expect
         .soft(metrics.uniformity, JSON.stringify(metrics))
         .toBeGreaterThan(0.85);
+      expect.soft(next.uniformity, JSON.stringify(next)).toBeGreaterThan(0.85);
 
       // When
       await notes.first().click();
