@@ -2,6 +2,18 @@
 
 Tutte le novità principali di Tacitus, raccontate in modo semplice per chi usa l'app ogni giorno.
 
+## 5.5.0
+
+La scrittura è più fluida anche nelle chat lunghe. Puoi ascoltare i file audio nella conversazione e ritrovare le foto passando dal telefono al computer.
+
+- Con Ctrl+A o selezionando una parola, la barra di scrittura resta ferma. Il menu di formattazione lascia liberi i comandi e il profilo è centrato in fondo all’elenco delle chat.
+- Tieni premuto un messaggio per aprire il menu, poi premi di nuovo sul testo per selezionarlo. Le azioni e l’orario restano fuori dalla selezione. Con Ultra Privacy il velo è più nitido sugli schermi ad alta risoluzione.
+- Nei sondaggi di gruppo puoi consentire più risposte, ritirare il voto e vedere chi ha scelto ogni opzione. Le barre mostrano come cambiano i risultati. Chi usa la 5.4.0 vede una sola scelta e non vede i ritiri.
+- Puoi mettere in pausa un file audio, spostarti nel brano e scaricarlo. Dalla galleria dell’iPhone puoi scegliere anche foto HEIC e HEIF.
+- I dispositivi collegati recuperano anche le foto mancanti degli album grandi, rispettando le tue preferenze. Se un contatto rifiuta l’album, l’anteprima si chiude e un avviso spiega il motivo.
+- La ricerca GIF parte sul dispositivo. Solo se attivi la ricerca online, il server di Tacitus riceve le parole cercate e può inviarle a Wikimedia Commons. Preferite e recenti si sincronizzano tra i tuoi dispositivi. Le reazioni video si ripetono senza audio. Chi usa la 5.4.0 le riceve come normali video.
+- Su iPhone puoi passare dalla fotocamera anteriore a quella posteriore. Durante la condivisione dello schermo il telefono elabora meno fotogrammi. Puoi tenere premuti i comandi della chiamata senza selezionare per errore le scritte.
+
 ## 5.4.0
 
 Quando passi dal telefono al computer, ritrovi la foto del profilo e i collegamenti ai messaggi originali. Aggiorna Tacitus su tutti i dispositivi collegati.

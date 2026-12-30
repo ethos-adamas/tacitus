@@ -1,10 +1,10 @@
-# Client Tacitus (v5.4.0)
+# Client Tacitus (v5.5.0)
 
 SPA React/TypeScript/Vite distribuita come **Progressive Web App (PWA) pura** installabile su smartphone e desktop (con `manifest.webmanifest`, icone e Service Worker `/sw.js`), appoggiata al core Rust `tacitus-protocol` V5 Suite `0x05` compilato in WebAssembly.
 
 Per la panoramica utente vedi [`../README.md`](../README.md); per il linguaggio di dominio e i dettagli architetturali vedi [`CONTEXT.md`](CONTEXT.md) e [`../DESIGN.md`](../DESIGN.md).
 
-## Funzionalità principali (v5.4.0)
+## Funzionalità principali (v5.5.0)
 
 - **Identità post-quantistica Suite `0x05` e Blocco app con passcode**: chiave `ECDSA P-256` WebCrypto non esportabile + seme `ML-DSA-65` sigillato in IndexedDB; cambio nickname firmato con propagazione live; **Blocco app con passcode** opzionale (`PBKDF2-HMAC-SHA-256`, `600.000` iterazioni) e blocco automatico per inattività.
 - **Foto del profilo** — Il client prepara una miniatura WebP senza metadati fino a 192 × 192 pixel e 16.000 byte. La condivide dopo la conferma. Una revisione conserva anche la rimozione e impedisce il ripristino di vecchie copie. Il [contratto di sincronizzazione](docs/adr/0005-profile-photos.md) copre dispositivi offline e versioni diverse.
