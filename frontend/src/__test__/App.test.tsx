@@ -4,6 +4,7 @@ import {
   fireEvent,
   render,
   screen,
+  waitFor,
 } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -65,7 +66,7 @@ describe('App version check integration', () => {
     expect(startCheckMock).not.toHaveBeenCalled();
   });
 
-  it('avvia il controllo versione in browser di produzione e apre UpdateRequiredDialog sul fallback', () => {
+  it('avvia il controllo versione in browser di produzione e apre UpdateRequiredDialog sul fallback', async () => {
     // Given
     (import.meta.env as { DEV: boolean }).DEV = false;
     const stopCheck = vi.fn();
@@ -98,7 +99,8 @@ describe('App version check integration', () => {
       screen.getByRole('heading', { name: 'Nuova versione disponibile' }),
     ).toBeDefined();
     fireEvent.click(screen.getByRole('button', { name: 'Aggiorna ora' }));
-    expect(forceReloadMock).toHaveBeenCalledTimes(1);
+    // La ricarica segue il salvataggio asincrono delle ultime modifiche.
+    await waitFor(() => expect(forceReloadMock).toHaveBeenCalledTimes(1));
 
     unmount();
     expect(stopCheck).toHaveBeenCalledTimes(1);

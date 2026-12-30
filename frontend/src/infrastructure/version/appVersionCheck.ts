@@ -11,6 +11,7 @@ type VersionManifest = {
 export type AppVersionCheckOptions = {
   currentBuildId: string;
   onFallbackRequired: () => void;
+  beforeReload?: () => Promise<boolean>;
   reload?: () => void;
   fetchImpl?: typeof fetch;
   intervalMs?: number;
@@ -63,6 +64,7 @@ export const forceCacheBustingReload = (): void => {
 };
 
 export const startAppVersionCheck = ({
+  beforeReload,
   currentBuildId,
   fetchImpl = fetch,
   intervalMs = DEFAULT_CHECK_INTERVAL_MS,
@@ -94,6 +96,8 @@ export const startAppVersionCheck = ({
         }
         return;
       }
+      if (beforeReload && !(await beforeReload())) return;
+      if (stopped) return;
       if (readReloadTargetBuild() === manifest.buildId) {
         fallbackTriggered = true;
         onFallbackRequired();

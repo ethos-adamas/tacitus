@@ -159,7 +159,8 @@ import {
 
 const DRAFT_SAVE_DELAY_MS = 500;
 
-let activeFlushPending: (() => void) | undefined;
+let activeFlushPending:
+  ((retryFailed?: boolean) => Promise<boolean> | undefined) | undefined;
 let lifecycleListenersAttached = false;
 
 const ensureLifecycleListeners = (): void => {
@@ -187,6 +188,18 @@ const ensureLifecycleListeners = (): void => {
 
 export const flushPendingPersistence = (): void => {
   activeFlushPending?.();
+};
+
+export const persistBeforeUpdate = async (): Promise<boolean> => {
+  let pending = activeFlushPending?.(true);
+  while (pending) {
+    if (!(await pending)) return false;
+    // More edits can arrive while Web Crypto and IndexedDB finish the write.
+    const latest = activeFlushPending?.();
+    if (latest === pending) break;
+    pending = latest;
+  }
+  return true;
 };
 
 const sanitizeChatEntries = <
@@ -419,7 +432,8 @@ export const registerPersistenzaListeners = (
   ensureLifecycleListeners();
   let pendingTimer: ReturnType<typeof setTimeout> | undefined;
   let microtaskScheduled = false;
-  let latestSave = Promise.resolve(false);
+  let latestSave: Promise<boolean> | undefined;
+  let latestSaveFailed = false;
   let latestContext:
     | {
         getState: () => RootState;
@@ -449,10 +463,12 @@ export const registerPersistenzaListeners = (
       activeSecureSessions,
       activeGroupSessions,
     );
-    latestSave = resolvedPorts.persistence
+    latestSaveFailed = false;
+    const save = resolvedPorts.persistence
       .enqueueStateSave(identity, persisted)
       .then(() => true)
       .catch(reason => {
+        if (save === latestSave) latestSaveFailed = true;
         const message =
           reason instanceof DOMException && reason.name === 'QuotaExceededError'
             ? 'Spazio sul dispositivo esaurito. I nuovi dati non sono stati salvati.'
@@ -460,15 +476,22 @@ export const registerPersistenzaListeners = (
         dispatch(erroreMostrato(message));
         return false;
       });
-    return latestSave;
+    latestSave = save;
+    return save;
   };
 
-  const flushNow = (): void => {
-    if (pendingTimer === undefined && !microtaskScheduled) return;
+  const flushNow = (retryFailed = false): Promise<boolean> | undefined => {
+    if (
+      pendingTimer === undefined &&
+      !microtaskScheduled &&
+      !(retryFailed && latestSaveFailed)
+    )
+      return latestSave;
     clearScheduledSave();
     if (latestContext) {
-      commitSave(latestContext.getState, latestContext.dispatch);
+      return commitSave(latestContext.getState, latestContext.dispatch);
     }
+    return latestSave;
   };
 
   activeFlushPending = flushNow;
@@ -670,8 +693,5 @@ export const registerPersistenzaListeners = (
 
   // A transfer can discard its recovery data only once the conversation
   // referencing the newly stored asset is durable in this store.
-  return () => {
-    flushNow();
-    return latestSave;
-  };
+  return () => flushNow() ?? Promise.resolve(false);
 };
