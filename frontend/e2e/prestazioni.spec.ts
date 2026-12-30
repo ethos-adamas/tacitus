@@ -68,13 +68,19 @@ const addContact = async (page: Page, tacitusId: string) => {
   await page.getByRole('button', { name: 'Aggiungi', exact: true }).click();
 };
 
-const fillHistory = async (page: Page, total: number) => {
+const fillHistory = async (page: Page, previous: number, total: number) => {
   const composer = page.getByLabel('Messaggio', { exact: true });
-  const messages = page.locator('.messages .message');
-  for (let sent = await messages.count(); sent < total; sent++) {
-    await composer.fill(`messaggio di riempimento numero ${sent}`);
+  const messages = page.locator('.messages article[data-message-id]');
+  for (let sent = previous; sent < total; sent++) {
+    const text = `messaggio di riempimento numero ${sent}`;
+    await composer.fill(text);
     await composer.press('Enter');
-    await expect(messages).toHaveCount(sent + 1);
+    await expect(
+      messages.last().getByText(text, { exact: true }),
+    ).toBeVisible();
+    const mounted = await messages.count();
+    if (sent < 60) expect(mounted).toBe(sent + 1);
+    expect(mounted).toBeLessThanOrEqual(160);
   }
 };
 
@@ -178,8 +184,11 @@ test('latenza della digitazione al crescere della cronologia', async ({
   ];
   // Warm-up run: the first keystrokes pay for JIT and lazy chunks, not for the history.
   await measureTyping(alice.page, cdp);
+  let previous = 0;
   for (const total of HISTORY_STEPS) {
-    await fillHistory(alice.page, total);
+    expect(Number.isInteger(total) && total >= previous).toBe(true);
+    await fillHistory(alice.page, previous, total);
+    previous = total;
     const { hot, latencies } = await measureTyping(alice.page, cdp);
     report.push(
       '',

@@ -203,6 +203,90 @@ test('la selezione non copre il messaggio ricevuto', async ({
   }
 });
 
+test('dopo il cambio di chat la bozza resta leggibile e parte per intero', async ({
+  page,
+  browser,
+  isMobile,
+}) => {
+  // Given two participants and a native field whose length limit and initial height are visible
+  await register(page, 'scrivente');
+  const friend = await startChat(page, browser);
+  try {
+    const input = composer(page);
+    const oneLine = await box(input);
+    const limit = await input.evaluate(
+      (field: HTMLTextAreaElement) => field.maxLength,
+    );
+    const line =
+      'Domani prendiamo il treno da Firenze e ci vediamo al bar alle nove.\n';
+    const long =
+      line.repeat(Math.ceil(limit / line.length)).slice(0, limit - 6) + 'Fine.';
+    const back = page.getByRole('button', { name: 'Torna alle conversazioni' });
+    const contact = page
+      .getByRole('complementary')
+      .getByRole('button', { name: /amica/ });
+
+    for (const draft of ['Ci sentiamo domani.', long]) {
+      // When the user leaves a freshly edited draft and returns from saved messages
+      await input.fill(draft.slice(0, -1));
+      await input.press('End');
+      await page.keyboard.type(draft.slice(-1));
+      const original = await box(input);
+      if (isMobile) await back.click();
+      await saved(page).click();
+      await expect(input).toHaveValue('');
+      if (isMobile) await back.click();
+      await contact.click();
+
+      // Then the exact draft fits the same field and can scroll from the beginning to the end
+      await expect(input).toHaveValue(draft);
+      await expect.poll(() => box(input)).toEqual(original);
+      if (draft === long) {
+        expect(original.height).toBeGreaterThan(oneLine.height);
+        await input.press('Control+Home');
+        await expect
+          .poll(() => input.evaluate(field => field.scrollTop))
+          .toBe(0);
+        await input.press('Control+End');
+        await expect
+          .poll(() => input.evaluate(field => field.scrollTop))
+          .toBeGreaterThan(0);
+        const visible = await input.evaluate(field => ({
+          top: field.scrollTop,
+          total: field.scrollHeight,
+          height: field.clientHeight,
+          bottomPadding: parseFloat(getComputedStyle(field).paddingBottom),
+          lineHeight: parseFloat(getComputedStyle(field).lineHeight),
+        }));
+        await evidence('bozza', {
+          oneLine,
+          original,
+          visible,
+          length: draft.length,
+        });
+        // The browser may leave bottom padding and the last line's leading below the caret.
+        expect(
+          visible.total - visible.top - visible.height - visible.bottomPadding,
+        ).toBeLessThan(visible.lineHeight / 2);
+        await expect(send(page)).toBeInViewport({ ratio: 1 });
+      }
+      await send(page).click();
+      await expect(input).toHaveValue('');
+      await expect.poll(() => box(input)).toEqual(oneLine);
+      await expect(friend.getByRole('article').last()).toContainText(draft);
+    }
+    // When collapsing a multiline draft by replacement, then the field returns to one row
+    await input.fill(long);
+    await input.press('Control+a');
+    await page.keyboard.type('ok');
+    await expect(input).toHaveValue('ok');
+    await expect.poll(() => box(input)).toEqual(oneLine);
+    await expect(format(page)).toBeHidden();
+  } finally {
+    await friend.close();
+  }
+});
+
 test('il profilo resta centrato fino al margine inferiore in tutti i temi', async ({
   page,
   browser,

@@ -34,6 +34,11 @@ import EmojiPicker from '../kit/EmojiPicker';
 import { StickerPicker } from '../conversation/StickerPicker';
 import { OpenStickers } from './openStickers';
 
+const nativeTextareaSizing = globalThis.CSS?.supports?.(
+  'field-sizing',
+  'content',
+);
+
 type Props = {
   canSendWithoutText?: boolean;
   disabled: boolean;
@@ -224,6 +229,7 @@ const EmojiComposer = ({
   const updateSuggestions = async (next: string, cursor: number) => {
     const currentSearch = ++searchRef.current;
     const nextToken = findShortcodeToken(next, cursor);
+    if (!nextToken && !token && !suggestions.length && !pickerOpen) return;
     setToken(nextToken);
     setSelected(0);
     setPickerOpen(false);
@@ -387,10 +393,12 @@ const EmojiComposer = ({
   const resizeTextarea = useCallback(() => {
     const textarea = textareaRef.current;
     if (!textarea) return;
-    // Resetting the height relayouts the whole Conversazione: skip it while one line still fits.
+    // Older browsers only need a full measurement between the two height limits.
     if (
-      textarea.style.height === '48px' &&
-      textarea.scrollHeight <= textarea.clientHeight
+      (textarea.style.height === '48px' &&
+        textarea.scrollHeight <= textarea.clientHeight) ||
+      (textarea.style.height === '144px' &&
+        textarea.scrollHeight > textarea.clientHeight)
     )
       return;
     textarea.style.height = 'auto';
@@ -398,10 +406,11 @@ const EmojiComposer = ({
   }, []);
 
   useLayoutEffect(() => {
-    resizeTextarea();
+    if (!nativeTextareaSizing) resizeTextarea();
   }, [isRecording, resizeTextarea, value]);
 
   useEffect(() => {
+    if (nativeTextareaSizing) return;
     const textarea = textareaRef.current;
     if (!textarea) return;
     let active = true;

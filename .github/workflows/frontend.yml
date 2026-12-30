@@ -138,6 +138,18 @@ jobs:
         if: matrix.project == 'chromium-desktop'
         run: npx vite build && node --test scripts/__test__/upgrade-offline.mjs
         working-directory: frontend
+      - name: Measure typing and video call responsiveness
+        if: matrix.project == 'chromium-desktop'
+        run: npx playwright test --config e2e/benchmarks.config.ts
+        working-directory: frontend
+      - name: Save browser measurements
+        if: always() && matrix.project == 'chromium-desktop'
+        uses: actions/upload-artifact@v7
+        with:
+          name: performance-${{ github.sha }}
+          path: frontend/test-results/benchmarks/**/*.json
+          if-no-files-found: error
+          retention-days: 30
       - run: npx playwright test --project=${{ matrix.project }}
         working-directory: frontend
 

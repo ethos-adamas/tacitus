@@ -960,8 +960,9 @@
 
 .composer textarea {
   min-width: 0;
-  min-height: 44px;
+  min-height: 48px;
   max-height: 144px;
+  field-sizing: content;
   display: block;
   resize: none;
   overflow-y: auto;
@@ -2235,7 +2236,6 @@ emoji-picker {
   }
 
   .composer textarea {
-    min-height: 42px;
     padding: 9px 2px;
   }
 

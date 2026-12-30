@@ -704,15 +704,23 @@ const MessageComposer = (props: MessageComposerProps) => {
   }, [activeMentionKey, mentionMenuOpen]);
 
   const handleComposerChange = (nextValue: string) => {
-    latestChangedValueRef.current = nextValue;
+    if (props.mentionCandidates?.length)
+      latestChangedValueRef.current = nextValue;
     props.onChange(nextValue);
   };
 
   const handleCursorChange = (cursor: number) => {
+    if (!props.mentionCandidates?.length) return;
     const forValue =
       latestChangedValueRef.current ?? inputRef.current?.value ?? props.value;
     latestChangedValueRef.current = undefined;
-    setTrackedCursor({ position: cursor, forValue });
+    // Typing also fires a selection event. Only an off-tail cursor changes mention lookup.
+    setTrackedCursor(previous => {
+      if (cursor === forValue.length) return undefined;
+      if (previous?.position === cursor && previous.forValue === forValue)
+        return previous;
+      return { position: cursor, forValue };
+    });
   };
 
   const handleSelectMention = (nickname: string) => {
