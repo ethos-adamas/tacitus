@@ -2,6 +2,14 @@
    Cohesive across all 4 themes (light, dark, retro, evangelion) with explicit fixed metrics for zero layout shift. */
 
 /* ---------- CallStage ---------- */
+/* The tile menu lives in the stage, but the device and volume menus use portals. */
+:is(.call-stage, .call-device-popover, .call-volume-popover),
+:is(.call-stage, .call-device-popover, .call-volume-popover) * {
+  -webkit-touch-callout: none;
+  -webkit-user-select: none;
+  user-select: none;
+}
+
 .call-stage {
   --call-grid-height: 260px;
   position: relative;
@@ -18,7 +26,6 @@
 }
 
 .call-stage.resizing {
-  user-select: none;
   cursor: row-resize;
 }
 
