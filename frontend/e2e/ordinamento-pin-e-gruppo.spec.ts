@@ -486,6 +486,32 @@ test.describe('Tacitus — Impostazioni gruppo, ordinamento cronologico e chat f
           `${theme} .group-member-meta containment`,
         ).toEqual([]);
 
+        const viewport = alice.page.viewportSize()!;
+        for (const height of [viewport.height, 600]) {
+          await alice.page.setViewportSize({ ...viewport, height });
+          await settleLayout(alice.page);
+          // The list alone should scroll. Its controls stay fixed inside the panel.
+          const tab = groupDialog.getByRole('tab', { name: 'Aggiunti (5)' });
+          const top = await tab.evaluate(el => el.getBoundingClientRect().top);
+          expect(
+            await groupDialog.evaluate(el => el.scrollHeight - el.clientHeight),
+          ).toBeLessThanOrEqual(1);
+          const remove = memberList.getByRole('button', { name: /^Rimuovi / });
+          await remove.last().scrollIntoViewIfNeeded();
+          await expect(remove.last()).toBeInViewport({ ratio: 1 });
+          expect(await memberList.evaluate(el => el.scrollTop)).toBeGreaterThan(
+            0,
+          );
+          await expect(tab).toBeInViewport({ ratio: 1 });
+          expect(
+            await tab.evaluate(el => el.getBoundingClientRect().top),
+          ).toBeCloseTo(top, 1);
+          await remove.first().scrollIntoViewIfNeeded();
+          await expect(remove.first()).toBeInViewport({ ratio: 1 });
+        }
+        await alice.page.setViewportSize(viewport);
+        await settleLayout(alice.page);
+
         await groupDialog
           .getByRole('button', { name: 'Chiudi' })
           .last()

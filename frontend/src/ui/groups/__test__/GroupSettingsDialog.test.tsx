@@ -756,10 +756,16 @@ describe('GroupSettingsDialog', () => {
 
     const memberList = screen.getByRole('tabpanel', { name: 'Aggiunti (6)' });
     const memberRows = memberList.querySelectorAll('.group-member-row');
-    const memberListRule = extractCssRule(
-      overlaysCss,
-      /\.group-member-list\s*\{([^}]+)\}/,
-    );
+    // L'altezza del pannello determina se scorre la lista o l'intero dialogo.
+    const listRules = (selector: string) =>
+      Array.from(
+        overlaysCss.matchAll(/([^{}]+)\{([^{}]+)\}/g),
+        ([, selectors, properties]) =>
+          selectors?.split(',').some(rule => rule.trim().endsWith(selector))
+            ? properties
+            : '',
+      ).join('\n');
+    const memberListRule = listRules('.group-member-list');
     const memberRowRule = extractCssRule(
       overlaysCss,
       /\n\.group-member-row\s*\{([^}]+)\}/,
@@ -772,10 +778,7 @@ describe('GroupSettingsDialog', () => {
       overlaysCss,
       /\.group-member-row-actions\s*\{([^}]+)\}/,
     );
-    const memberPickerRule = extractCssRule(
-      overlaysCss,
-      /\.group-member-picker\s*\{([^}]+)\}/,
-    );
+    const memberPickerRule = listRules('.group-member-picker');
     const memberPickerCheckboxRule = extractCssRule(
       overlaysCss,
       /\.group-member-picker\s*>\s*\.checkbox-field\s*\{([^}]+)\}/,

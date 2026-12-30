@@ -619,6 +619,7 @@ const GroupSettingsDialogBody = ({
 
       <SegmentedTabs
         ariaLabel="Sezioni impostazioni gruppo"
+        className="group-settings-tabs"
         options={settingsTabOptions}
         value={settingsTab}
         onChange={setSettingsTab}
@@ -730,6 +731,7 @@ const GroupSettingsDialogBody = ({
                     <div
                       role="tabpanel"
                       id={pendingPanelId}
+                      className="group-pending-panel"
                       aria-labelledby={pendingTabId}
                       tabIndex={0}>
                       <PendingInvitesList
@@ -797,7 +799,7 @@ const GroupSettingsDialogBody = ({
           id={settingsPanelId}
           aria-labelledby={settingsTabId}
           tabIndex={0}
-          className="settings-tab-panel">
+          className="settings-tab-panel group-settings-options">
           <CheckboxField
             label="Fissa chat in alto"
             checked={fissata}

@@ -812,10 +812,52 @@ h2.settings-heading {
   box-shadow: 0 1px 2px #0000001a;
 }
 
+.group-settings-tabs > .group-tab {
+  flex-basis: auto;
+  padding-inline: 6px;
+}
+
+.group-settings-tabs + .settings-tab-panel .chat-media-scroll {
+  max-height: none;
+}
+
+/* Keep the title, tabs and footer at their natural height. Each wrapper down
+   to the active list must shrink even when member actions wrap to a new line.
+   On short screens or with the keyboard up, scroll the whole dialog. */
+@media (min-height: 600px) {
+  :root:not([data-keyboard-open='true'])
+    .app-modal-dialog:has(> .modal-body > .group-settings-tabs) {
+    &,
+    .modal-body,
+    .settings-tab-panel,
+    .group-section-first,
+    .group-pending-panel,
+    .chat-media-section {
+      display: flex;
+      flex-direction: column;
+      min-height: 0;
+    }
+
+    .media-sections {
+      flex-shrink: 0;
+    }
+
+    .group-settings-options,
+    .group-member-list {
+      overflow-y: auto;
+      overscroll-behavior: contain;
+    }
+  }
+}
+
 .group-member-list {
   display: flex;
   flex-direction: column;
   min-width: 0;
+}
+
+/* The contact sharing dialog has its own picker, outside the group tabs. */
+.modal-body > .group-member-list {
   max-height: 220px;
   overflow-y: auto;
   overscroll-behavior: contain;
