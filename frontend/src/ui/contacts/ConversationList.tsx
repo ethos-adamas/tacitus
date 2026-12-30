@@ -54,6 +54,8 @@ import {
   selezioneChatChiusa,
 } from '../../application/store/navigazioneSlice';
 import {
+  selectBozzaConversazione,
+  selectBozzaGruppo,
   selectIdentitaBloccate,
   selectInvitiGruppoRicevuti,
   selectRichiesteContattoRicevute,
@@ -91,6 +93,7 @@ import { useChatSelection } from './useChatSelection';
 import { ChatSelection } from './ChatSelection';
 import { useMuteStatus } from './useMuteStatus';
 import { ChatPreview } from './ChatPreview';
+import { useDraftPreview } from './useDraftPreview';
 import { contactField } from './contactField';
 import { contactStatusLabel, groupStatusPresentation } from './statusLabels';
 import { useArchivePullReveal } from './useArchivePullReveal';
@@ -205,6 +208,7 @@ const ConversationRow = memo(
     stato,
     tacitusId,
   }: ConversationRowProps) => {
+    const draft = useDraftPreview(tacitusId, selectBozzaConversazione);
     const silenziato = useMuteStatus(
       useSelector(state => state.preferenzeChat.silenziaContatti[tacitusId]),
     );
@@ -241,6 +245,7 @@ const ConversationRow = memo(
         aria-keyshortcuts="Control+Space"
         onKeyDown={handleSelectionKey}
         aria-current={attiva ? 'true' : undefined}
+        aria-description={draft ? 'Bozza' : undefined}
         aria-label={`${accessibleName}, ${label}${fissata ? ', fissata' : ''}${silenziato ? ', silenziato' : ''}${offertaInAttesaLabel ? `, ${offertaInAttesaLabel.toLowerCase()}` : ''}${nonLetti > 0 ? `, ${nonLetti} non letti` : ''}`}
         title={`${accessibleName} · ${label}${fissata ? ' · fissata' : ''}${silenziato ? ' · silenziato' : ''}`}
         onClick={checked === undefined ? select : toggle}
@@ -284,6 +289,7 @@ const ConversationRow = memo(
             )}
           </span>
           <ChatPreview
+            draft={draft}
             source={{ tacitusId }}
             stateClass={stato}
             status={label}
@@ -397,6 +403,7 @@ const GroupRow = memo(
     onlineCount,
     stato,
   }: GroupRowProps) => {
+    const draft = useDraftPreview(groupId, selectBozzaGruppo);
     const silenziato = useMuteStatus(
       useSelector(state => state.gruppi.perGruppo[groupId]?.silenziatoFinoA),
     );
@@ -431,6 +438,7 @@ const GroupRow = memo(
         aria-keyshortcuts="Control+Space"
         onKeyDown={handleSelectionKey}
         aria-current={attiva ? 'true' : undefined}
+        aria-description={draft ? 'Bozza' : undefined}
         aria-label={`${nome}, ${label}${fissata ? ', fissata' : ''}${silenziato ? ', silenziato' : ''}${callActiveSuffix}${nonLetti > 0 ? `, ${nonLetti} non letti` : ''}`}
         title={`${nome} · ${label}${fissata ? ' · fissata' : ''}${silenziato ? ' · silenziato' : ''}${callActiveSuffix}`}
         onClick={checked === undefined ? select : toggle}
@@ -470,6 +478,7 @@ const GroupRow = memo(
             )}
           </strong>
           <ChatPreview
+            draft={draft}
             source={{ groupId }}
             stateClass={stateClass}
             status={label}

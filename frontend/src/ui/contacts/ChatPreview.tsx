@@ -10,6 +10,7 @@ import { formatMessageTime } from '../conversation/formatMessageTime';
 
 type ChatPreviewProps = {
   source: { tacitusId: TacitusId } | { groupId: GroupId };
+  draft: string;
   status: string;
   stateClass: string;
 };
@@ -23,35 +24,31 @@ const previewText = (message: Messaggio): string => {
 };
 
 export const ChatPreview = ({
+  draft,
   source,
   status,
   stateClass,
 }: ChatPreviewProps) => {
   // Select the tail only when visible. Never touch IndexedDB for a preview.
-  const chat = useSelector(state => {
+  const last = useSelector(state => {
     if (!state.preferenzeChat.anteprimaUltimoMessaggio) return undefined;
     return 'tacitusId' in source
-      ? state.conversazioni.perContatto[source.tacitusId]
-      : state.gruppi.perGruppo[source.groupId];
+      ? state.conversazioni.perContatto[source.tacitusId]?.messaggi.at(-1)
+      : state.gruppi.perGruppo[source.groupId]?.messaggi.at(-1);
   });
-  const photos = useSelector(state =>
-    state.preferenzeChat.anteprimaUltimoMessaggio
-      ? state.album.anteprime[
-          'tacitusId' in source ? source.tacitusId : source.groupId
-        ]?.fotoIds.length
-      : undefined,
-  );
-  const last = chat?.messaggi.at(-1);
-  const draft = chat?.bozza.trim();
-  const draftText = [draft, photos ? photos + ' foto' : undefined]
-    .filter(Boolean)
-    .join(' · ');
-  const text = draftText ? 'Bozza · ' + draftText : last && previewText(last);
+  const text = draft || (last && previewText(last));
   if (!text)
     return <small className={'contact-state ' + stateClass}>{status}</small>;
   return (
     <small className={'contact-state chat-preview ' + stateClass}>
-      <span dir="auto">{text}</span>
+      <span>
+        {draft && (
+          <>
+            <b className="draft-label">Bozza</b> ·{' '}
+          </>
+        )}
+        <bdi>{text}</bdi>
+      </span>
       {last && <time>{formatMessageTime(last.creatoIl)}</time>}
     </small>
   );

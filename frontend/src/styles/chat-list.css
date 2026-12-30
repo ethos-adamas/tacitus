@@ -20,6 +20,11 @@
   text-overflow: ellipsis;
 }
 
+.chat-preview .draft-label {
+  color: var(--focus);
+  font-weight: 700;
+}
+
 .chat-preview time {
   margin-inline-start: 6px;
   font-variant-numeric: tabular-nums;

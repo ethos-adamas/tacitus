@@ -82,6 +82,7 @@ afterEach(() => {
 
 it('mostra ora, testo, bozza e allegati solo con anteprime attive', () => {
   // Given
+  vi.useFakeTimers();
   const store = renderList();
   expect(screen.queryByText('Ciao Bob')).toBeNull();
   expect(screen.queryByText(/Piano.pdf/)).toBeNull();
@@ -98,8 +99,18 @@ it('mostra ora, testo, bozza e allegati solo con anteprime attive', () => {
     store.dispatch(bozzaAggiornata({ tacitusId: bob, bozza: 'Da inviare' }));
   });
 
+  act(() => {
+    vi.advanceTimersByTime(2999);
+  });
+  expect(screen.queryByText(/Bozza/)).toBeNull();
+  expect(screen.getByText('Ciao Bob')).toBeDefined();
+  act(() => {
+    vi.advanceTimersByTime(1);
+  });
+
   // Then
-  expect(screen.getByText(/Bozza.*Da inviare/)).toBeDefined();
+  const row = screen.getByRole('button', { name: /Bob/ });
+  expect(row.textContent).toMatch(/Bozza.*Da inviare/);
   expect(screen.queryByText('Ciao Bob')).toBeNull();
   act(() => {
     store.dispatch(anteprimaImpostata(false));
