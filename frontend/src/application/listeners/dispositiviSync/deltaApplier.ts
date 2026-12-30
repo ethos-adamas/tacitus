@@ -2,6 +2,7 @@ import { messaggioAggiornato } from '../../store/modifiche';
 import { fotoProfiloRicevuta } from '../../store/fotoProfiloSlice';
 import { profiloVisibile } from '../../identity/fotoProfilo';
 import { inviaFotoAlDispositivo } from './fotoProfiloSync';
+import { receiveGifLibrary } from './gifSync';
 import { isAnyOf, type UnknownAction } from '@reduxjs/toolkit';
 import {
   parseGroupId,
@@ -863,6 +864,10 @@ export const handleDecryptedEnvelope = async (
     }
     case 'sync.snapshot_request': {
       await sendFullSnapshotToPeer(ctx, getState, fromDeviceId);
+      return;
+    }
+    case 'sync.gif_library': {
+      await receiveGifLibrary(ctx, fromDeviceId, envelope);
       return;
     }
     case 'sync.profile_request': {

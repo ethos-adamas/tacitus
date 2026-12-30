@@ -15,6 +15,7 @@ import {
 } from '../../../infrastructure/security/deviceSyncCrypto';
 import type { RootState } from '../../store/rootReducer';
 import { improntaOriginiSalvate } from './originiSalvate';
+import { sendGifLibrary } from './gifSync';
 import {
   inviaFotoAlDispositivo,
   richiediFotoAlDispositivo,
@@ -429,6 +430,7 @@ export const runPostHandshakeSync = async (
     await richiediFotoAlDispositivo(ctx, peerDeviceId, latest);
   }
 
+  void sendGifLibrary(ctx, peerDeviceId);
   try {
     getSiblingCallReceiver()?.onSiblingDeviceReady(peerDeviceId);
   } catch {

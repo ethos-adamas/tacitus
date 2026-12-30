@@ -47,6 +47,7 @@ import {
   isSyncableLocalEvent,
 } from './dispositiviSync/deltaApplier';
 import {
+  type DeviceSyncEnvelope,
   isRecord,
   MAX_ENCRYPTED_BYTES,
   parseDecryptedEnvelope,
@@ -54,8 +55,10 @@ import {
 } from './dispositiviSync/envelopeCodec';
 import { createMediaSyncCoordinator } from './dispositiviSync/mediaSyncCoordinator';
 import { registraReplicaFoto } from './dispositiviSync/fotoProfiloSync';
+import { registerGifSync } from './dispositiviSync/gifSync';
 import {
   createDispositiviSyncContext,
+  getAllSiblingDevices,
   getOnlineSiblingDevices,
   isPeerDeviceRevoked,
 } from './dispositiviSync/shared';
@@ -66,6 +69,10 @@ import {
 } from './dispositiviSync/snapshotCoordinator';
 
 export { parseDecryptedEnvelope };
+
+const requiresDeviceDirectory = (envelope: DeviceSyncEnvelope) =>
+  envelope.kind === 'sync.gif_library' ||
+  ('assetKind' in envelope && envelope.assetKind === 'gif');
 
 const isWebRtcSignalKind = (
   syncKind: string,
@@ -86,6 +93,7 @@ export const registerDispositiviSyncListeners = (
   ctx.media = mediaCoordinator;
   registerAssetSyncRequester(mediaCoordinator);
   registraReplicaFoto(ctx, startListening);
+  registerGifSync(ctx, startListening);
 
   const sendSiblingCallControl = async (
     envelope: SiblingCallControlEnvelope,
@@ -253,6 +261,7 @@ export const registerDispositiviSyncListeners = (
         return;
       }
 
+      ctx.directoryInvalidated = false;
       for (const device of state.dispositivi.dispositivi) {
         if (device.deviceId === state.dispositivi.deviceIdLocale) continue;
         if (!device.online) {
@@ -324,9 +333,9 @@ export const registerDispositiviSyncListeners = (
 
   startListening({
     actionCreator: syncDispositivoRicevuto,
-    effect: ({ payload }, { dispatch, getState }) => {
+    effect: ({ payload }, { dispatch, getState, condition }) => {
       ctx.setStoreAccessors(getState, dispatch);
-      void ctx.enqueuePeerTask(payload.fromDeviceId, async () => {
+      return ctx.enqueuePeerTask(payload.fromDeviceId, async () => {
         const state = getState() as RootState;
         if (isPeerDeviceRevoked(state, payload.fromDeviceId)) return;
 
@@ -428,6 +437,33 @@ export const registerDispositiviSyncListeners = (
 
         const envelope = parseDecryptedEnvelope(decrypted);
         if (!envelope) return;
+        // The relay can drain queued account envelopes before the first
+        // directory arrives. Check membership only once that list is known.
+        if (decryptedViaAccountKey && requiresDeviceDirectory(envelope)) {
+          if (
+            ctx.directoryInvalidated ||
+            !getState().dispositivi.dispositivi.length
+          )
+            await condition(
+              isAnyOf(
+                statoDispositiviAggiornato,
+                statoDispositiviResettato,
+                relayDisconnesso,
+                statoApplicazioneBloccato,
+              ),
+              15_000,
+            );
+          const current = getState();
+          if (
+            ctx.directoryInvalidated ||
+            current.connessioneRelay !== 'online' ||
+            current.identitaLocale.stato !== 'pronta' ||
+            !getAllSiblingDevices(current).some(
+              peer => peer.deviceId === payload.fromDeviceId,
+            )
+          )
+            return;
+        }
 
         await handleDecryptedEnvelope(
           ctx,

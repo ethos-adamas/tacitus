@@ -12,12 +12,17 @@ import {
 } from '../../../domain/messaggi';
 import type { TacitusId } from '../../../domain/tacitusId';
 import { decodeAlbumDataUrl } from '../../../infrastructure/album/albumDataUrl';
+import { validStickerContent } from '../../../infrastructure/files/stickerFormat';
 import {
   fromBase64Url,
   toBase64Url,
 } from '../../../infrastructure/encoding/base64Url';
 import type { LocalIdentity } from '../../../infrastructure/identity/localIdentityTypes';
-import type { SyncedAssetKind } from '../../../infrastructure/media/assetSyncBridge';
+import {
+  hasGifAsset,
+  loadGifBytes,
+  storeSyncedGif,
+} from '../../../infrastructure/persistence/gifLibrary';
 import { leggiMediaToken } from '../../../infrastructure/media/mediaSessionToken';
 import {
   computeSha256Base64Url,
@@ -44,7 +49,9 @@ import { getPeerSyncKey } from '../../../infrastructure/security/deviceSyncCrypt
 import { loadAndDecryptVoiceMessage } from '../../media/voiceMessaging';
 import { assetSincronizzato } from '../../store/eventi';
 import type { RootState } from '../../store/rootReducer';
-import { SYNC_ASSET_CHUNK_BYTES } from './envelopeCodec';
+import { gifLibraryLoaded } from '../../store/gifSlice';
+import { SYNC_ASSET_CHUNK_BYTES, type SyncedAssetKind } from './envelopeCodec';
+import { isGifPeer, isSavedGif } from './gifSync';
 import {
   getAllSiblingDevices,
   getOnlineSiblingDevices,
@@ -148,29 +155,18 @@ const rememberBoundedMap = <V>(
   map.set(key, value);
 };
 
-const resolveFileMetaFallback = (
+const fileInHistory = (
   state: RootState | undefined,
   scopeId: string,
   assetId: string,
-): { fileName?: string; mimeType?: string } => {
-  if (!state) return {};
-  const conv = state.conversazioni?.perContatto?.[scopeId as TacitusId];
-  const fromConv = conv?.messaggi.find(m => m.file?.id === assetId)?.file;
-  if (fromConv) {
-    return { fileName: fromConv.name, mimeType: fromConv.mimeType };
-  }
-  const group = state.gruppi?.perGruppo?.[scopeId as GroupId];
-  const fromGroup = group?.messaggi.find(m => m.file?.id === assetId)?.file;
-  if (fromGroup) {
-    return { fileName: fromGroup.name, mimeType: fromGroup.mimeType };
-  }
-  const fromSaved = state.messaggiSalvati?.dati?.messaggi.find(
-    m => m.file?.id === assetId,
-  )?.file;
-  if (fromSaved) {
-    return { fileName: fromSaved.name, mimeType: fromSaved.mimeType };
-  }
-  return {};
+) => {
+  if (!state || state.identitaLocale.stato !== 'pronta') return;
+  const chat =
+    scopeId === state.identitaLocale.identita.tacitusId
+      ? state.messaggiSalvati.dati
+      : (state.conversazioni.perContatto[scopeId as TacitusId] ??
+        state.gruppi.perGruppo[scopeId as GroupId]);
+  return chat?.messaggi.find(m => m.file?.id === assetId)?.file;
 };
 
 export const createMediaSyncCoordinator = (
@@ -199,6 +195,11 @@ export const createMediaSyncCoordinator = (
     assetId: string,
   ): Promise<boolean> => {
     try {
+      if (assetKind === 'gif')
+        return (
+          scopeId === identity.tacitusId &&
+          (await hasGifAsset(identity, assetId))
+        );
       if (assetKind === 'album') {
         const urls = await loadAlbum(
           identity,
@@ -229,6 +230,11 @@ export const createMediaSyncCoordinator = (
     assetId: string,
   ): Promise<LocalAssetPayload | undefined> => {
     try {
+      if (assetKind === 'gif') {
+        if (scopeId !== identity.tacitusId) return;
+        const bytes = await loadGifBytes(identity, assetId);
+        return bytes ? { bytes } : undefined;
+      }
       if (assetKind === 'album') {
         const urls = await loadAlbum(
           identity,
@@ -271,6 +277,7 @@ export const createMediaSyncCoordinator = (
 
   const persistSyncedAssetAndNotify = async (params: {
     identity: LocalIdentity;
+    fromDeviceId: string;
     state: RootState | undefined;
     dispatch: ((action: UnknownAction) => unknown) | undefined;
     assetKind: SyncedAssetKind;
@@ -297,7 +304,22 @@ export const createMediaSyncCoordinator = (
       (error as { name?: unknown }).name === 'ConstraintError';
 
     try {
-      if (assetKind === 'album') {
+      if (assetKind === 'gif') {
+        const active = () =>
+          ctx.ports.getIdentity() === identity &&
+          isGifPeer(ctx, params.fromDeviceId, scopeId);
+        if (!active()) return false;
+        const saved = await storeSyncedGif(
+          identity,
+          assetId,
+          plaintext,
+          active,
+        );
+        if (!active()) return false;
+        dispatch?.(gifLibraryLoaded(saved));
+        resolveRequestWaiters(key, true);
+        return true;
+      } else if (assetKind === 'album') {
         const images = unpackAlbumImages(plaintext);
         try {
           await saveAlbum(
@@ -313,18 +335,22 @@ export const createMediaSyncCoordinator = (
         if (plaintext.byteLength < 1 || plaintext.byteLength > MAX_FILE_BYTES) {
           return false;
         }
-        const fallback = resolveFileMetaFallback(state, scopeId, assetId);
-        const name = sanitizeFileName(
-          params.fileName ?? fallback.fileName ?? 'file',
-        );
-        const mimeType = sanitizeFileMimeType(
-          params.mimeType ?? fallback.mimeType,
-        );
+        const file = fileInHistory(state, scopeId, assetId) ?? {
+          id: assetId,
+          name: sanitizeFileName(params.fileName ?? 'file'),
+          mimeType: sanitizeFileMimeType(params.mimeType),
+          size: plaintext.byteLength,
+        };
+        if (
+          file.size !== plaintext.byteLength ||
+          !(await validStickerContent(file, plaintext))
+        )
+          return false;
         try {
           await saveFile(
             identity,
             scopeId as TacitusId | GroupId,
-            { id: assetId, name, mimeType, size: plaintext.byteLength },
+            file,
             plaintext,
           );
         } catch (error) {
@@ -447,12 +473,21 @@ export const createMediaSyncCoordinator = (
         const start = index * SYNC_ASSET_CHUNK_BYTES;
         const end = Math.min(totalBytes, start + SYNC_ASSET_CHUNK_BYTES);
         const chunkBytes = payload.bytes.subarray(start, end);
-        const sent = await sendEncryptedEnvelope(ctx, peerDeviceId, {
-          kind: 'sync.asset_chunk',
-          transferId,
-          index,
-          data: toBase64Url(chunkBytes),
-        });
+        const sent = await sendEncryptedEnvelope(
+          ctx,
+          peerDeviceId,
+          {
+            kind: 'sync.asset_chunk',
+            transferId,
+            index,
+            data: toBase64Url(chunkBytes),
+          },
+          assetKind === 'gif'
+            ? () =>
+                isGifPeer(ctx, peerDeviceId, scopeId) &&
+                isSavedGif(ctx, assetId)
+            : undefined,
+        );
         if (!sent) return false;
       }
 
@@ -493,11 +528,13 @@ export const createMediaSyncCoordinator = (
     if (state.connessioneRelay !== 'online') return false;
     if (state.dispositivi.dispositivi.length <= 1) return false;
 
-    const allSiblings = getAllSiblingDevices(state);
+    const allSiblings = getAllSiblingDevices(state).filter(
+      peer => assetKind !== 'gif' || !peer.online,
+    );
     if (allSiblings.length === 0) return false;
 
     const key = makeAssetKey(assetKind, scopeId, assetId);
-    if (announcedAssets.has(key)) return true;
+    if (assetKind !== 'gif' && announcedAssets.has(key)) return true;
     if (inFlightAnnounces.has(key)) return false;
 
     const identity = ctx.ports.getIdentity();
@@ -514,6 +551,8 @@ export const createMediaSyncCoordinator = (
       if (!payload) return false;
 
       const uploaded = await tryUploadOrReuseSyncBlob(key, payload.bytes);
+      if (assetKind === 'gif' && (!uploaded || !isSavedGif(ctx, assetId)))
+        return false;
       if (uploaded) {
         const envelope: AssetSyncEnvelope = {
           kind: 'sync.asset_blob',
@@ -537,7 +576,7 @@ export const createMediaSyncCoordinator = (
           );
           if (ok) deliveredToAny = true;
         }
-        if (deliveredToAny) {
+        if (assetKind !== 'gif' && deliveredToAny) {
           rememberBounded(announcedAssets, key, MAX_ANNOUNCED_ASSETS);
         }
         return deliveredToAny;
@@ -704,6 +743,8 @@ export const createMediaSyncCoordinator = (
               }),
             );
           } else {
+            if (job.assetKind === 'gif' && !isSavedGif(ctx, job.assetId))
+              return;
             const exists = await hasLocalAsset(
               identity,
               job.assetKind,
@@ -731,6 +772,15 @@ export const createMediaSyncCoordinator = (
     backgroundQueue.push(job);
     pumpBackgroundQueue();
   };
+
+  const scheduleGifSync = (scopeId: string, digest: string) =>
+    enqueueBackgroundJob({
+      kind: 'missing-asset',
+      key: makeAssetKey('gif', scopeId, digest),
+      assetKind: 'gif',
+      scopeId,
+      assetId: digest,
+    });
 
   const scheduleMissingMediaCheck = (
     scopeId: string,
@@ -819,6 +869,7 @@ export const createMediaSyncCoordinator = (
       });
       await persistSyncedAssetAndNotify({
         identity,
+        fromDeviceId,
         state: getState() as RootState,
         dispatch,
         assetKind: envelope.assetKind,
@@ -894,6 +945,13 @@ export const createMediaSyncCoordinator = (
     dispatch: (action: UnknownAction) => unknown,
     getState: () => unknown,
   ): Promise<void> => {
+    if (
+      'assetKind' in envelope &&
+      envelope.assetKind === 'gif' &&
+      (!isGifPeer(ctx, fromDeviceId, envelope.scopeId) ||
+        !isSavedGif(ctx, envelope.assetId))
+    )
+      return;
     switch (envelope.kind) {
       case 'sync.asset_blob': {
         void downloadAndSaveSyncBlob(
@@ -1027,6 +1085,7 @@ export const createMediaSyncCoordinator = (
           if (!identity) return;
           await persistSyncedAssetAndNotify({
             identity,
+            fromDeviceId,
             state: getState() as RootState,
             dispatch,
             assetKind: transfer.assetKind,
@@ -1093,9 +1152,12 @@ export const createMediaSyncCoordinator = (
 
   return {
     announceLocalAsset,
+    queueOfflineGif: (scopeId, digest) =>
+      announceLocalAsset('gif', scopeId, digest),
     checkAsset: availability.checkAsset,
     requestAsset,
     isAssetSyncInFlight,
+    scheduleGifSync,
     scheduleMissingMediaCheck,
     handleAssetEnvelope,
     onPeerDisconnected,

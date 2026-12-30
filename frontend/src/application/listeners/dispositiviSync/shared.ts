@@ -55,6 +55,8 @@ export type AssetSyncEnvelope = Extract<
 >;
 
 export type MediaSyncCoordinatorHandle = AssetSyncRequester & {
+  scheduleGifSync: (scopeId: string, digest: string) => void;
+  queueOfflineGif: (scopeId: string, digest: string) => Promise<boolean>;
   scheduleMissingMediaCheck: (
     scopeId: string,
     messages: ReadonlyArray<
@@ -75,6 +77,7 @@ export type MediaSyncCoordinatorHandle = AssetSyncRequester & {
 
 export type DispositiviSyncContext = {
   ports: ApplicationPorts;
+  directoryInvalidated: boolean;
   hasCustomPorts: boolean;
   handshakeSentToPeer: Set<string>;
   lastRepliedPeerNonce: Map<string, string>;
@@ -268,6 +271,22 @@ const submitSyncDelta = (
 ): boolean => {
   if (utf8ByteLength(encrypted) > MAX_ENCRYPTED_BYTES) return false;
   if (
+    envelope.kind === 'sync.gif_library' ||
+    ('assetKind' in envelope && envelope.assetKind === 'gif')
+  ) {
+    const state = ctx.getLatestState();
+    if (
+      !state ||
+      ctx.directoryInvalidated ||
+      state.identitaLocale.stato !== 'pronta' ||
+      state.connessioneRelay !== 'online' ||
+      !getAllSiblingDevices(state).some(
+        peer => peer.deviceId === targetDeviceId,
+      )
+    )
+      return false;
+  }
+  if (
     envelope.kind === 'sync.snapshot_profile' ||
     envelope.kind === 'sync.profile_request'
   ) {
@@ -304,11 +323,13 @@ export const sendEncryptedEnvelope = async (
   ctx: DispositiviSyncContext,
   targetDeviceId: string,
   envelope: DeviceSyncEnvelope,
+  stillAuthorized?: () => boolean,
 ): Promise<boolean> => {
   const key = getPeerSyncKey(targetDeviceId);
   if (!key) return false;
   try {
     const encrypted = await encryptSyncPayload(key, envelope);
+    if (stillAuthorized && !stillAuthorized()) return false;
     return submitSyncDelta(ctx, encrypted, targetDeviceId, envelope);
   } catch {
     return false;
@@ -323,7 +344,8 @@ export const sendEncryptedOrAccountEnvelope = async (
 ): Promise<boolean> => {
   if (state.connessioneRelay !== 'online') return false;
   const offlineProfile =
-    envelope.kind === 'sync.snapshot_profile' &&
+    (envelope.kind === 'sync.snapshot_profile' ||
+      envelope.kind === 'sync.gif_library') &&
     state.dispositivi.dispositivi.some(
       d => d.deviceId === targetDeviceId && !d.online,
     );
@@ -404,6 +426,7 @@ export const createDispositiviSyncContext = (
 
   const ctx: DispositiviSyncContext = {
     ports,
+    directoryInvalidated: false,
     hasCustomPorts,
     handshakeSentToPeer,
     lastRepliedPeerNonce,
@@ -431,6 +454,7 @@ export const createDispositiviSyncContext = (
     enqueuePeerTask: (peerDeviceId, task) =>
       peerQueue.enqueue(peerDeviceId, task),
     resetSyncSessionState: preserveReplayHistory => {
+      ctx.directoryInvalidated = true;
       handshakeSentToPeer.clear();
       lastRepliedPeerNonce.clear();
       pendingHandshakes.clear();

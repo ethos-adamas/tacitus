@@ -1,4 +1,5 @@
 import { unisciMessaggiFissati } from '../../../domain/conversazioni';
+import { parseGifLibrary, type GifLibrary } from '../../../domain/gif';
 import type { FotoProfilo } from '../../../domain/fotoProfilo';
 import {
   isFotoProfiloId,
@@ -38,6 +39,7 @@ import {
   isValidReactionEmoji,
   isValidVoiceMimeType,
   MAX_FILE_BYTES,
+  MAX_GIF_BYTES,
   MAX_PINNED_MESSAGES_PER_CHAT,
   MAX_VOICE_BLOB_BYTES,
   parseMessaggio,
@@ -68,7 +70,7 @@ import {
   base64UrlDecodedByteLength,
   fromBase64Url,
 } from '../../../infrastructure/encoding/base64Url';
-import type { SyncedAssetKind } from '../../../infrastructure/media/assetSyncBridge';
+import type { SyncedAssetKind as ChatAssetKind } from '../../../infrastructure/media/assetSyncBridge';
 import {
   HYBRID_PUBLIC_KEY_BYTES,
   HYBRID_SIGNATURE_BYTES,
@@ -93,6 +95,8 @@ const SYNC_ALBUM_MAX_IMAGE_BYTES = 5 * 1024 * 1024;
 export const MAX_SYNC_ALBUM_PACKED_BYTES =
   4 + SYNC_ALBUM_MAX_IMAGES * (4 + SYNC_ALBUM_MAX_IMAGE_BYTES);
 
+export type SyncedAssetKind = ChatAssetKind | 'gif';
+
 export type DeviceSyncEnvelope =
   | {
       kind: 'sync.asset_check';
@@ -105,6 +109,7 @@ export type DeviceSyncEnvelope =
   | { kind: 'sync.vector'; vector: VettoreStatoSync; savedOrigins?: string }
   | { kind: 'sync.delta'; entries: EventoLogSync[] }
   | { kind: 'sync.snapshot_request' }
+  | { kind: 'sync.gif_library'; library: GifLibrary; request: boolean }
   | { kind: 'sync.snapshot_profile'; ownerId: TacitusId; foto: FotoProfilo }
   | {
       kind: 'sync.profile_request';
@@ -339,7 +344,7 @@ const parseConsensoFotoMap = (
 };
 
 const isSyncedAssetKind = (value: unknown): value is SyncedAssetKind =>
-  value === 'album' || value === 'file' || value === 'voice';
+  value === 'album' || value === 'file' || value === 'voice' || value === 'gif';
 
 const tryParseAssetScopeId = (value: unknown): string | undefined => {
   if (typeof value !== 'string') return undefined;
@@ -348,6 +353,8 @@ const tryParseAssetScopeId = (value: unknown): string | undefined => {
 
 const maxBytesForSyncedAssetKind = (assetKind: SyncedAssetKind): number => {
   switch (assetKind) {
+    case 'gif':
+      return MAX_GIF_BYTES;
     case 'voice':
       return MAX_VOICE_BLOB_BYTES;
     case 'file':
@@ -1169,6 +1176,11 @@ export const parseDecryptedEnvelope = (
     }
     case 'sync.snapshot_request':
       return { kind: 'sync.snapshot_request' };
+    case 'sync.gif_library': {
+      const library = parseGifLibrary(value.library);
+      if (!library || typeof value.request !== 'boolean') return;
+      return { kind: value.kind, library, request: value.request };
+    }
     case 'sync.snapshot_profile': {
       const ownerId = tryParseTacitusId(value.ownerId);
       const foto = parseFotoProfilo(value.foto);

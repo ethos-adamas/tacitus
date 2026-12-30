@@ -242,6 +242,35 @@ test('GIF • la GIF locale arriva nella chat del destinatario senza interrogare
   expect(second.gifRequests.length).toBe(0);
 });
 
+test('GIF • Recenti si aggiorna sul dispositivo collegato dopo l’invio', async ({
+  device,
+}) => {
+  // Given
+  const first = await device();
+  const second = await device();
+  await register(first.page);
+  await pair(first.page, second.page);
+  await saved(first.page);
+  await saved(second.page);
+
+  // When
+  await openPicker(first.page);
+  await search(first.page).fill('miao');
+  await button(first.page, 'Invia Miao!').click();
+
+  // Then
+  await expect(second.page.getByRole('article')).toBeVisible({
+    timeout: 15_000,
+  });
+  await openPicker(second.page);
+  await button(second.page, 'Recenti').click();
+  await expect(
+    gifPanel(second.page).getByText('Nessun elemento recente'),
+  ).toHaveCount(0);
+  await expect(button(second.page, 'Invia Miao!')).toHaveCount(2);
+  expect(second.gifRequests.length).toBe(0);
+});
+
 test('GIF • consenso, proxy, invio e riproduzione automatica MP4 silenziosa in ciclo', async ({
   device,
   browserName,
@@ -329,6 +358,71 @@ test('GIF • anche un risultato non inviato né preferito è ricercabile offlin
     button(page, `Invia ${reaction.title}`).locator('video'),
   );
   expect(gifRequests.length).toBe(onlineCount);
+});
+
+test('GIF • preferite aggiunte e rimosse su dispositivi diversi', async ({
+  device,
+}) => {
+  // Given
+  const first = await device();
+  const second = await device();
+  await register(first.page);
+  await pair(first.page, second.page);
+  await saved(first.page);
+  await saved(second.page);
+
+  // When
+  await openPicker(first.page);
+  await search(first.page).fill('miao');
+  await button(first.page, 'Aggiungi Miao! alle preferite').click();
+
+  // Then
+  await openPicker(second.page);
+  await button(second.page, 'Preferite').click();
+  const remove = 'Rimuovi Miao! dalle preferite';
+  await expect(button(second.page, remove).first()).toBeVisible({
+    timeout: 15_000,
+  });
+  await button(second.page, remove).first().click();
+  await expect(
+    button(first.page, 'Aggiungi Miao! alle preferite').first(),
+  ).toBeVisible({ timeout: 15_000 });
+  expect(first.gifRequests.length).toBe(0);
+  expect(second.gifRequests.length).toBe(0);
+});
+
+test('GIF • la preferita remota è riproducibile anche offline sul secondo dispositivo', async ({
+  device,
+}) => {
+  // Given
+  const first = await device();
+  const second = await device();
+  await register(first.page);
+  await pair(first.page, second.page);
+  await saved(first.page);
+  await saved(second.page);
+  await openPicker(first.page);
+  await search(first.page).fill('festa');
+  await activate(first.page);
+
+  // When
+  await button(first.page, `Aggiungi ${reaction.title} alle preferite`).click();
+  await openPicker(second.page);
+  await button(second.page, 'Preferite').click();
+  const favorite = button(second.page, `Invia ${reaction.title}`)
+    .first()
+    .locator('video');
+  await expect(favorite).toBeVisible({ timeout: 15_000 });
+  await expectPlayback(favorite);
+  await second.page.reload();
+  await saved(second.page);
+  await second.page.context().setOffline(true);
+  await openPicker(second.page);
+  await button(second.page, 'Preferite').click();
+
+  // Then
+  await expectPlayback(favorite);
+  expect(second.gifRequests.length).toBe(0);
 });
 
 test('GIF • proxy indisponibile, revoca e cambio chat mantengono privata la ricerca locale', async ({
@@ -431,6 +525,41 @@ if (releases) {
     });
   }
 }
+
+test('GIF • rimozione di una preferita in attesa di sincronizzazione', async ({
+  device,
+}) => {
+  // Given
+  const first = await device();
+  const second = await device();
+  await register(first.page);
+  await pair(first.page, second.page);
+  await saved(first.page);
+  await saved(second.page);
+  await openPicker(first.page);
+  await search(first.page).fill('festa');
+  await activate(first.page);
+  await second.page.route(/\/media\/sync\//, route => route.abort());
+
+  // When
+  await button(first.page, `Aggiungi ${reaction.title} alle preferite`).click();
+  await openPicker(second.page);
+  await button(second.page, 'Preferite').click();
+
+  // Then
+  const pending = button(second.page, `Invia ${reaction.title}`);
+  await expect(pending).toBeDisabled();
+  await expect(pending).toContainText('In attesa di sincronizzazione');
+  await button(
+    second.page,
+    `Rimuovi ${reaction.title} dalle preferite`,
+  ).click();
+  await expect(pending).toHaveCount(0);
+  await expect(
+    button(first.page, `Aggiungi ${reaction.title} alle preferite`).first(),
+  ).toBeVisible();
+  expect(second.gifRequests.length).toBe(0);
+});
 
 test('GIF • lo stesso MP4 allegato come video richiede il consenso e la riproduzione manuale', async ({
   device,
