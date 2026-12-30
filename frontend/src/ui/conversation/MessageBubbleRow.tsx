@@ -168,7 +168,12 @@ export const MessageBubbleRow = memo(
                 onOpen={handlers.onOpenPhoto}
               />
             ) : message.file ? (
-              <FileAttachmentCard scopeId={scopeId} file={message.file} />
+              <FileAttachmentCard
+                scopeId={scopeId}
+                messageId={message.id}
+                group={'mittenteId' in message}
+                file={message.file}
+              />
             ) : message.contattoCondiviso ? (
               <SharedContactCard contatto={message.contattoCondiviso} />
             ) : message.vocale ? (

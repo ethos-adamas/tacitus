@@ -20,8 +20,8 @@ export default defineConfig({
     { name: 'chromium-mobile', use: { ...devices['Pixel 7'] } },
     {
       name: 'webkit-iphone',
-      testMatch: '**/chat550.spec.ts',
-      grep: /Galleria iPhone/,
+      testMatch: ['**/chat550.spec.ts', '**/audio551.spec.ts'],
+      grep: /Galleria iPhone|MP3 •/,
       use: {
         ...devices['iPhone 13'],
         browserName: 'webkit',

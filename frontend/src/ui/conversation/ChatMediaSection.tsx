@@ -174,7 +174,12 @@ const MediaLine = ({
       {section === 'Link' ? (
         <HighlightedText text={message.testo ?? ''} />
       ) : message.file ? (
-        <FileAttachmentCard file={message.file} scopeId={scopeId} />
+        <FileAttachmentCard
+          file={message.file}
+          messageId={message.id}
+          group={Boolean(message.mittenteId)}
+          scopeId={scopeId}
+        />
       ) : message.vocale ? (
         <VoiceMessagePlayer
           direction={message.direzione}

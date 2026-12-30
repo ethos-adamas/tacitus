@@ -92,6 +92,8 @@ const triggerBrowserFileDownload = (loaded: {
 };
 
 type FileAttachmentCardProps = {
+  messageId?: string;
+  group?: boolean;
   scopeId: TacitusId | GroupId;
   file: AllegatoFile;
 };
@@ -99,6 +101,8 @@ type FileAttachmentCardProps = {
 export const FileAttachmentCard = ({
   file,
   scopeId,
+  messageId,
+  group,
 }: FileAttachmentCardProps) => {
   const fileKey = `${scopeId}:${file.id}`;
   const sync = useOptionalFileSync(scopeId, file.id);
@@ -114,13 +118,22 @@ export const FileAttachmentCard = ({
       />
     );
   return (
-    <DocumentAttachment key={fileKey} file={file} scopeId={scopeId} {...sync} />
+    <DocumentAttachment
+      messageId={messageId}
+      group={group}
+      key={fileKey}
+      file={file}
+      scopeId={scopeId}
+      {...sync}
+    />
   );
 };
 
 const DocumentAttachment = ({
   file,
   scopeId,
+  messageId,
+  group,
   hasLinkedDevices,
   syncRevision,
 }: FileAttachmentCardProps & ReturnType<typeof useOptionalFileSync>) => {
@@ -256,6 +269,8 @@ const DocumentAttachment = ({
         }>
         {audioType ? (
           <AudioFilePlayer
+            messageId={messageId}
+            group={group}
             file={file}
             scopeId={scopeId}
             hasLinkedDevices={hasLinkedDevices}

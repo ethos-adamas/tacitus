@@ -323,6 +323,7 @@
   flex: 1;
   min-width: 0;
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 4px;
 }
 
@@ -331,7 +332,8 @@
   min-height: 30px;
   display: flex;
   align-items: center;
-  gap: 2px;
+  /* Leave room for all 64 peaks without pushing the speed button out. */
+  gap: min(2px, 0.8%);
   padding: 2px 0;
   border-radius: min(6px, var(--radius-control));
   cursor: pointer;
@@ -347,7 +349,7 @@
 
 .voice-player-bar {
   flex: 1 1 0;
-  min-width: 2px;
+  min-width: 0;
   border-radius: min(2px, var(--radius-checkbox));
   background: color-mix(in srgb, var(--text) 28%, transparent);
 }
@@ -636,46 +638,102 @@
   background: var(--action);
 }
 
-.voice-inline-controls {
-  display: contents;
-}
-
+/* Reserve the strip above the conversation. The shell's grid and the bottom
+   edge of the composer stay fixed while the sidebar keeps its full height. */
 .voice-mini-player {
-  position: fixed;
-  z-index: 62;
-  top: calc(76px + env(safe-area-inset-top, 0px));
-  left: 0;
-  right: 0;
-  margin: auto;
-  width: min(340px, calc(100vw - 24px));
-  box-sizing: border-box;
+  grid-column: 2;
+  grid-row: 1;
+  align-self: start;
+  min-width: 0;
   display: flex;
   align-items: center;
-  gap: 4px;
-  padding: 4px 8px;
+  height: 40px;
+  padding-inline: 4px;
+  gap: 6px;
   background: var(--surface);
   color: var(--text);
-  box-shadow: var(--overlay-shadow);
-  border: 1px solid var(--line);
   border-radius: var(--radius-panel);
 }
 
-.voice-mini-player .voice-player {
-  flex: 1;
-  min-width: 0;
+.app-shell:has(> .voice-mini-player) .conversation {
+  margin-top: 44px;
+}
+
+.voice-mini-player .ui-button {
   padding: 0;
-  background: transparent;
+  height: 40px;
+  min-height: 40px;
+  border-radius: var(--radius-control);
 }
-.voice-mini-player .voice-player-waveform {
-  min-height: 20px;
-  height: 20px;
+
+.voice-mini-player :focus-visible {
+  outline-offset: -3px;
 }
-.voice-mini-player .voice-player-bar {
-  min-width: 0;
-}
+
+.voice-mini-toggle,
 .voice-mini-close {
-  width: 36px;
-  height: 36px;
-  padding: 0;
+  width: 40px;
   flex: none;
+}
+
+.voice-mini-toggle {
+  color: var(--action);
+}
+
+.voice-mini-title {
+  max-width: min(36%, 320px);
+  min-width: 0;
+  font: 600 calc(13px * var(--ui))/18px var(--font-ui);
+}
+
+.voice-mini-title span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.voice-mini-position {
+  flex: 1 0 52px;
+  min-width: 0;
+  width: 0;
+  height: 32px;
+  padding: 0;
+  margin: 0;
+  accent-color: var(--action);
+  cursor: pointer;
+}
+
+.voice-mini-time {
+  flex: none;
+  color: var(--muted);
+  font: 500 11px/16px var(--font-mono);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+@media (max-width: 720px) {
+  .voice-mini-player {
+    grid-column: 1;
+    grid-row: 2;
+    border-radius: 0;
+    box-shadow: inset 0 -1px var(--line);
+    padding-inline: 0;
+    gap: 4px;
+  }
+
+  .app-shell:has(> .voice-mini-player) .conversation-list {
+    margin-top: 40px;
+  }
+
+  .app-shell.conversation-open > .voice-mini-player {
+    grid-row: 1;
+    position: absolute;
+    inset-inline: 0;
+    top: env(safe-area-inset-top, 0px);
+    z-index: 5;
+  }
+
+  .app-shell:has(> .voice-mini-player) .conversation {
+    margin-top: 40px;
+  }
 }

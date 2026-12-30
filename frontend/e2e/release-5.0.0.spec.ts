@@ -1220,10 +1220,17 @@ test.describe('Tacitus 5.0.0 — Full Stack E2E Verification (#30, #31, #32, #33
       await expect(bobPlayer).toBeVisible({ timeout: 20_000 });
 
       // Track real HTMLAudioElement 'ended' and 'error' events on Bob's player
-      await bob.page.evaluate(() => {
+      const releasedBlobs = await bob.page.evaluateHandle(() => {
         const win = window as unknown as {
           __e2eVoiceEndedCount?: number;
           __e2eVoiceErrorEvents?: number;
+        };
+        const finished = new Set<string>();
+        const revoked = new Set<string>();
+        const revoke = URL.revokeObjectURL.bind(URL);
+        URL.revokeObjectURL = (url: string) => {
+          revoke(url);
+          revoked.add(url);
         };
         win.__e2eVoiceEndedCount = 0;
         win.__e2eVoiceErrorEvents = 0;
@@ -1231,6 +1238,8 @@ test.describe('Tacitus 5.0.0 — Full Stack E2E Verification (#30, #31, #32, #33
           'ended',
           event => {
             if (!(event.target instanceof HTMLAudioElement)) return;
+            const url = event.target.currentSrc;
+            if (url.startsWith('blob:')) finished.add(url);
             if (event.target.error)
               win.__e2eVoiceErrorEvents = (win.__e2eVoiceErrorEvents ?? 0) + 1;
             win.__e2eVoiceEndedCount = (win.__e2eVoiceEndedCount ?? 0) + 1;
@@ -1245,7 +1254,48 @@ test.describe('Tacitus 5.0.0 — Full Stack E2E Verification (#30, #31, #32, #33
           },
           true,
         );
+        return () => [...finished].filter(url => revoked.has(url)).length;
       });
+
+      // The shared audio element survives the end of playback, with no loaded source.
+      const expectReleased = async (count: number) => {
+        await expect
+          .poll(() => releasedBlobs.evaluate(countReleased => countReleased()))
+          .toBe(count);
+        await expect(
+          bob.page.getByRole('region', { name: 'Lettore vocale' }),
+        ).toHaveCount(0);
+        const sharedAudio = bob.page.locator('audio[data-voice-playback]');
+        await expect(sharedAudio).toHaveCount(1);
+        await expect
+          .poll(() =>
+            sharedAudio.evaluate((audio: HTMLAudioElement) => ({
+              paused: audio.paused,
+              source: audio.getAttribute('src'),
+              // Chromium can retain a historical currentSrc even with NETWORK_EMPTY.
+              empty: audio.networkState === audio.NETWORK_EMPTY,
+              unloaded: audio.readyState === audio.HAVE_NOTHING,
+              noDuration: Number.isNaN(audio.duration),
+              buffered: audio.buffered.length,
+              currentTime: audio.currentTime,
+              hasStream: audio.srcObject !== null,
+              sources: audio.querySelectorAll('source').length,
+              error: audio.error?.code ?? null,
+            })),
+          )
+          .toEqual({
+            paused: true,
+            source: null,
+            empty: true,
+            unloaded: true,
+            noDuration: true,
+            buffered: 0,
+            currentTime: 0,
+            hasStream: false,
+            sources: 0,
+            error: null,
+          });
+      };
 
       const playButton = bobPlayer.locator('.voice-player-play');
 
@@ -1297,9 +1347,7 @@ test.describe('Tacitus 5.0.0 — Full Stack E2E Verification (#30, #31, #32, #33
         timeout: 5_000,
       });
       await expect(bobPlayer.locator('.voice-player-error')).toHaveCount(0);
-      await expect(bob.page.locator('audio[data-voice-playback]')).toHaveCount(
-        0,
-      );
+      await expectReleased(1);
 
       // When: 2nd playback (replays cleanly after ended reset)
       await playButton.click();
@@ -1320,9 +1368,7 @@ test.describe('Tacitus 5.0.0 — Full Stack E2E Verification (#30, #31, #32, #33
         timeout: 5_000,
       });
       await expect(bobPlayer.locator('.voice-player-error')).toHaveCount(0);
-      await expect(bob.page.locator('audio[data-voice-playback]')).toHaveCount(
-        0,
-      );
+      await expectReleased(2);
 
       // When: 3rd playback + scrub waveform -> still zero errors and reaches ended cleanly
       await playButton.click();
@@ -1382,9 +1428,8 @@ test.describe('Tacitus 5.0.0 — Full Stack E2E Verification (#30, #31, #32, #33
       // Then: zero .voice-player-error, audio.error === null, and zero native error events
       await expect(bobPlayer.locator('.voice-player-error')).toHaveCount(0);
       await expect(bobPlayer).not.toHaveAttribute('data-state', 'error');
-      await expect(bob.page.locator('audio[data-voice-playback]')).toHaveCount(
-        0,
-      );
+      await expectReleased(3);
+      await releasedBlobs.dispose();
       const errors = await bob.page.evaluate(
         () =>
           (window as unknown as { __e2eVoiceErrorEvents: number })

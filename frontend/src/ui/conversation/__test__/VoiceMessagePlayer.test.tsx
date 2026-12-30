@@ -297,15 +297,15 @@ describe('VoiceMessagePlayer', () => {
     });
     const first = container.querySelector('audio[src]')!;
     const source = first.getAttribute('src');
-    expect(screen.queryByRole('region', { name: 'Lettore vocale' })).toBeNull();
+    const miniPlayer = screen.getByRole('region', { name: 'Lettore vocale' });
 
     // When
     rerender(chat('due'));
 
     // Then
-    expect(
-      screen.getByRole('region', { name: 'Lettore vocale' }),
-    ).toBeDefined();
+    expect(screen.getByRole('region', { name: 'Lettore vocale' })).toBe(
+      miniPlayer,
+    );
     expect(container.querySelector('audio[src]')).toBe(first);
     expect(play).toHaveBeenCalledTimes(1);
     expect(loadAudioBytes).toHaveBeenCalledTimes(1);
@@ -643,8 +643,7 @@ describe('VoiceMessagePlayer', () => {
     ).toBeDefined();
   });
 
-  it('richiede il vocale mancante ai dispositivi collegati, mostra Sincronizzazione vocale… e avvia automaticamente la riproduzione su assetSincronizzato', async () => {
-    // Given: 2 dispositivi collegati, vocale inizialmente 404/non disponibile poi disponibile dopo sync
+  const linkedStore = () => {
     const store = createTestStore();
     store.dispatch(
       dispositivoCollegatoAggiunto({
@@ -665,6 +664,12 @@ describe('VoiceMessagePlayer', () => {
       }),
     );
 
+    return store;
+  };
+
+  it('richiede il vocale mancante ai dispositivi collegati, mostra Sincronizzazione vocale… e avvia automaticamente la riproduzione su assetSincronizzato', async () => {
+    // Given: 2 dispositivi collegati, vocale inizialmente 404/non disponibile poi disponibile dopo sync
+    const store = linkedStore();
     const requestAsset = vi.fn(async () => true);
     let inFlight = true;
     registerAssetSyncRequester({
@@ -674,10 +679,10 @@ describe('VoiceMessagePlayer', () => {
     });
 
     const vocale = createSampleVocale('voice_blob_sync_00000001');
-    const loadAudioBytes = vi
-      .fn()
-      .mockRejectedValueOnce(new Error('Messaggio vocale non trovato (404).'))
-      .mockResolvedValueOnce(new Uint8Array([10, 20, 30]));
+    const loadAudioBytes = vi.fn(async () => {
+      if (inFlight) throw new Error('Messaggio vocale non trovato (404).');
+      return new Uint8Array([10, 20, 30]);
+    });
 
     const { container } = render(
       <Provider store={store}>
@@ -702,6 +707,7 @@ describe('VoiceMessagePlayer', () => {
     expect((await screen.findByRole('status')).textContent).toBe(
       'Sincronizzazione vocale…',
     );
+    expect(playSpy).not.toHaveBeenCalled();
     expect(requestAsset).toHaveBeenCalledTimes(1);
     expect(requestAsset).toHaveBeenCalledWith(
       'voice',
@@ -729,6 +735,88 @@ describe('VoiceMessagePlayer', () => {
       screen.getByRole('button', { name: 'Metti in pausa messaggio vocale' }),
     ).toBeDefined();
   });
+
+  it.each([true, false])(
+    'gestisce la fine del recupero concorrente durante la richiesta del vocale (ricevuto = %s)',
+    async received => {
+      // Given la notifica può arrivare prima della risposta alla richiesta.
+      const store = linkedStore();
+      let available = false;
+      const requestAsset = vi.fn(async () => {
+        if (received) {
+          available = true;
+          store.dispatch(
+            assetSincronizzato({
+              assetKind: 'voice',
+              scopeId: 'voice',
+              assetId: 'voice_blob_sync_00000001',
+            }),
+          );
+        }
+        return true;
+      });
+      registerAssetSyncRequester({
+        requestAsset,
+        announceLocalAsset: vi.fn(async () => true),
+        isAssetSyncInFlight: () => false,
+      });
+      const vocale = createSampleVocale('voice_blob_sync_00000001');
+      const loadAudioBytes = vi.fn(async () => {
+        if (!available) throw new Error('Messaggio vocale non trovato (404).');
+        return new Uint8Array([10, 20, 30]);
+      });
+
+      const { container } = render(
+        <Provider store={store}>
+          <VoiceMessagePlayer
+            vocale={vocale}
+            direction="ricevuto"
+            loadAudioBytes={loadAudioBytes}
+          />
+        </Provider>,
+      );
+      const audio = container.querySelector('audio') as HTMLAudioElement;
+      const { playSpy } = stubAudioPlayback(audio);
+
+      vi.useFakeTimers();
+      try {
+        // When: clicca Play mentre il vocale manca su questo dispositivo
+        await act(async () => {
+          fireEvent.click(
+            screen.getByRole('button', { name: 'Riproduci messaggio vocale' }),
+          );
+        });
+
+        if (!received) {
+          await act(async () => {
+            await vi.advanceTimersByTimeAsync(60_000);
+          });
+        }
+      } finally {
+        vi.useRealTimers();
+      }
+      // Then una copia già disponibile parte senza aspettare una seconda notifica.
+      expect(requestAsset).toHaveBeenCalledTimes(1);
+      if (!received) {
+        expect(screen.queryByRole('status')).toBeNull();
+        expect(screen.getByRole('alert')).toBeDefined();
+        expect(playSpy).not.toHaveBeenCalled();
+        const retry = screen.getByRole('button', {
+          name: 'Riprova a riprodurre il messaggio vocale',
+        });
+        expect(retry.hasAttribute('disabled')).toBe(false);
+        available = true;
+        fireEvent.click(retry);
+      }
+      await waitFor(() => expect(playSpy).toHaveBeenCalledTimes(1));
+      expect(loadAudioBytes).toHaveBeenCalledTimes(received ? 2 : 3);
+      expect(screen.queryByRole('status')).toBeNull();
+      expect(screen.queryByRole('alert')).toBeNull();
+      expect(
+        screen.getByRole('button', { name: 'Metti in pausa messaggio vocale' }),
+      ).toBeDefined();
+    },
+  );
 
   it('consente riproduzioni ripetute (Play -> ended -> 2° Play -> ended -> 3° Play) senza seek sincrono in ended, ricaricando con load() e preservando playbackRate', async () => {
     // Given
