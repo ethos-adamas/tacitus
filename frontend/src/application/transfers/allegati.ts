@@ -24,6 +24,8 @@ import type {
 } from '../../infrastructure/persistence/attachmentCheckpoints';
 import {
   consensoFotoCambiato,
+  invioAlbumRifiutato,
+  messaggioAlbumRifiutato,
   preferenzeAlbumCaricate,
   offertaAlbumChiusa,
   offertaAlbumRicevuta,
@@ -421,10 +423,12 @@ export const createAttachmentTransfers = (
           !(await awaitLiveConsent(task))
         ) {
           if (current(task)) {
+            if (job.scope === 'contatto' && !job.manifest.file)
+              store.dispatch(invioAlbumRifiutato(job.scopeId));
             report(
               job.manifest.file
                 ? 'File rifiutato dal contatto.'
-                : 'Album rifiutato dal contatto.',
+                : messaggioAlbumRifiutato,
             );
             remove(task, false);
           }

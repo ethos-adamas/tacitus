@@ -86,6 +86,7 @@ export type DirectTransferStrategy<
   ) => 'offer' | 'answer' | 'chunk' | 'ack' | 'cancel';
   isRejectionReply: (frame: TFrame) => boolean;
   isAcceptedAnswer: (frame: TFrame) => boolean;
+  dispatchRejected?: (dispatch: AppStore['dispatch'], peer: TacitusId) => void;
   createIncomingState: (offerFrame: TFrame) => TIncomingState;
   dispatchOfferReceived: (
     dispatch: AppStore['dispatch'],
@@ -257,7 +258,16 @@ export const createDirectOfferTransferController = <
       transfer.next = reply => {
         if (strategy.isRejectionReply(reply)) {
           transfer.cancelledByPeer = true;
-          finish(new Error(strategy.messages.rejected));
+          const declined = strategy.classifyFrame(reply) === 'answer';
+          if (declined && store)
+            strategy.dispatchRejected?.(store.dispatch, transfer.peer);
+          finish(
+            new Error(
+              declined
+                ? strategy.messages.rejected
+                : strategy.messages.interrupted,
+            ),
+          );
         } else if (match(reply)) {
           finish();
         }

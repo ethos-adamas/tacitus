@@ -7,6 +7,7 @@ import {
   anteprimaAlbumAggiornata,
   anteprimaAlbumEliminata,
   anteprimeAlbumSvuotate,
+  invioAlbumRifiutato,
   type AnteprimaAlbumMeta,
 } from '../store/albumSlice';
 import {
@@ -422,6 +423,12 @@ export const registerAnteprimeAlbum = (
   store: Pick<AppStore, 'dispatch' | 'getState'>,
 ): void => {
   appStore = store;
+  startListening({
+    actionCreator: invioAlbumRifiutato,
+    effect: ({ payload: peer }) => {
+      if (currentRecord(peer)?.invio) cleanupScope(peer);
+    },
+  });
   startListening({
     matcher: isAnyOf(
       contattoRimosso,

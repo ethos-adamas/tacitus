@@ -1,4 +1,8 @@
-import { createSlice, type PayloadAction } from '@reduxjs/toolkit';
+import {
+  createAction,
+  createSlice,
+  type PayloadAction,
+} from '@reduxjs/toolkit';
 import type { ConsensoFoto, PreferenzeAlbum } from '../../domain/album';
 import type { GroupId } from '../../domain/gruppi';
 import type { TacitusId } from '../../domain/tacitusId';
@@ -12,6 +16,12 @@ import {
 import { gruppoEliminatoLocalmente, gruppoStatoCambiato } from './gruppiSlice';
 
 export type { ConsensoFoto, PreferenzeAlbum };
+export const invioAlbumRifiutato = createAction<TacitusId>(
+  'album/invioAlbumRifiutato',
+);
+export const messaggioAlbumRifiutato =
+  'Album rifiutato dal contatto. L’invio è stato annullato.';
+
 export type AnteprimaAlbumMeta = {
   fotoIds: string[];
   preparazione: boolean;

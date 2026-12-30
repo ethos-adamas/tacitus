@@ -22,7 +22,12 @@ import {
   deleteContactAlbums,
   saveAlbum,
 } from '../../infrastructure/persistence/localPersistence';
-import { offertaAlbumChiusa, offertaAlbumRicevuta } from '../store/albumSlice';
+import {
+  invioAlbumRifiutato,
+  messaggioAlbumRifiutato,
+  offertaAlbumChiusa,
+  offertaAlbumRicevuta,
+} from '../store/albumSlice';
 import type { StartListening } from '../store/listenerMiddleware';
 import type { AppStore } from '../store/rootReducer';
 import {
@@ -105,7 +110,7 @@ const directAlbumController = createDirectOfferTransferController<
     waitingConsent: 'In attesa del consenso…',
     interrupted: 'Trasferimento album interrotto.',
     timeout: 'Trasferimento album scaduto. Puoi riprovare.',
-    rejected: 'Album rifiutato dal contatto.',
+    rejected: messaggioAlbumRifiutato,
     sendFallback: 'Invio album non riuscito.',
     quotaExceeded: 'Spazio locale esaurito. Album non salvato.',
     genericFallback: 'Trasferimento album non riuscito.',
@@ -163,6 +168,7 @@ const directAlbumController = createDirectOfferTransferController<
     frame.type === 'album.cancel' ||
     (frame.type === 'album.answer' && !frame.accepted),
   isAcceptedAnswer: frame => frame.type === 'album.answer' && frame.accepted,
+  dispatchRejected: (dispatch, peer) => dispatch(invioAlbumRifiutato(peer)),
   createIncomingState: offerFrame => {
     if (offerFrame.type !== 'album.offer') {
       throw new Error('Album ricevuto non valido.');
