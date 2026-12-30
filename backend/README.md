@@ -20,7 +20,7 @@ Per il linguaggio di dominio e le note architetturali complete vedi [`CONTEXT.md
 
 ## Ricerca online delle GIF
 
-La ricerca nel pannello GIF è locale. L'app contatta il [proxy Tacitus](docs/adr/0003-proxy-gif.md) solo quando l'utente sceglie esplicitamente la ricerca online, anche se il server ha Wikimedia abilitato. Il proxy riceve i termini tramite HTTPS e li elabora in chiaro in memoria. Il dispositivo cifra la GIF scelta come allegato prima di inviarla.
+Nel pannello GIF la stessa ricerca mostra le corrispondenze sul dispositivo e sul relay. Quando la ricerca online è abilitata e la sessione è connessa, l'app attende una pausa nella digitazione prima di interrogare il [proxy Tacitus](docs/adr/0003-proxy-gif.md). Il proxy riceve i termini tramite HTTPS e li elabora in chiaro in memoria. Il dispositivo cifra la GIF scelta come allegato prima di inviarla.
 
 Il relay include 16 reazioni in MP4 muto e [14 GIF selezionate](media/gif/commons/README.md). Con almeno quattro corrispondenze offre subito i risultati del proprio catalogo. Con meno corrispondenze può estendere la ricerca a Wikimedia Commons, che riceve le parole normalizzate e l'indirizzo IP del relay. Se Wikimedia non risponde restano disponibili i risultati già trovati.
 
@@ -30,10 +30,10 @@ Wikimedia richiede DNS e accesso HTTPS in uscita a `commons.wikimedia.org` e `up
 
 Per verificare la configurazione dopo il rilascio, aprire una Sessione e usare il pannello Rete del browser senza esportare i dati.
 
-1. Cercare localmente una GIF e verificare che non partano richieste al proxy.
-2. Scegliere la ricerca online e cercare «festa». Il POST a `/ws/media/gif/search` deve restituire risultati `tc-`. Il POST a `/ws/media/gif/content` restituisce `video/mp4` con `Cache-Control: no-store`.
-3. Con Commons abilitato cercare «terra». I risultati esterni hanno prefisso `wm-` e il contenuto è `image/gif`. Tutte le richieste del browser restano sull'origine Tacitus. Un sovraccarico di Commons può ridurre i risultati o restituire 502 o 503 quando manca una corrispondenza Tacitus. In quel caso riprovare più tardi.
-4. Con `GIF_PROVIDER=tacitus` verificare che la ricerca online «terra» restituisca un elenco vuoto e «festa» solo reazioni `tc-`.
+1. Disattivare la ricerca online nelle preferenze e verificare che una ricerca nel pannello GIF non invii richieste al proxy.
+2. Riattivarla, digitare «gatti» e attendere la fine della ricerca. Il POST a `/ws/media/gif/search` deve restituire sei risultati. Il POST a `/ws/media/gif/content` restituisce `video/mp4` per «Miao!» e `image/gif` per le altre cinque animazioni, con `Cache-Control: no-store`. Per le anteprime già presenti nella cache cifrata il client può evitare il download.
+3. Con Commons abilitato cercare «terra». Oltre a «La Luna e la Terra» possono comparire altre animazioni. Tutte le richieste del browser restano sull'origine Tacitus. Un sovraccarico di Commons può ridurre i risultati o restituire 502 o 503 quando manca una corrispondenza nel catalogo incorporato.
+4. Con `GIF_PROVIDER=tacitus` verificare che «terra» restituisca solo «La Luna e la Terra» e «gatti» gli stessi sei risultati.
 
 ## Architettura e `SqliteStore` WAL dual-pool
 

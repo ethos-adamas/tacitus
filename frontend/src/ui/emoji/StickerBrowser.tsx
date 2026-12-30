@@ -8,7 +8,6 @@ import {
 } from 'react';
 import {
   Clock3,
-  Globe,
   Hand,
   Heart,
   PartyPopper,
@@ -36,7 +35,6 @@ import {
   type Shelf,
 } from './stickerCatalog';
 import { readPickerFile } from './stickerSelection';
-import { GifConsent } from './GifConsent';
 import { StickerImage } from './StickerImage';
 import { StickerPacks } from './StickerPacks';
 
@@ -74,19 +72,23 @@ const Tiles = ({
 }) => {
   const remove = () => onRemove(pack.id);
   return (
-    <section data-pack={pack.id}>
-      <header>
-        <strong>{pack.name}</strong>
-        {pack.removable && (
-          <Button
-            variant="ghost"
-            aria-label={'Rimuovi ' + pack.name}
-            onClick={remove}
-            disabled={busy}>
-            <X size={17} />
-          </Button>
-        )}
-      </header>
+    <section
+      data-pack={pack.id}
+      aria-label={pack.id === 'results' ? pack.name : undefined}>
+      {pack.id !== 'results' && (
+        <header>
+          <strong>{pack.name}</strong>
+          {pack.removable && (
+            <Button
+              variant="ghost"
+              aria-label={'Rimuovi ' + pack.name}
+              onClick={remove}
+              disabled={busy}>
+              <X size={17} />
+            </Button>
+          )}
+        </header>
+      )}
       <div className={gif ? 'gif-grid' : 'sticker-grid'}>
         {pack.items.map(item => {
           const choose = () => onPick?.(item);
@@ -148,15 +150,19 @@ const Tiles = ({
 export const StickerBrowser = ({ tab, onTab, onChoose }: Props) => {
   const { library, unavailable, remember, add, remove } = useStickerLibrary();
   const gifs = useGifLibrary();
-  const online = useGifSearch(tab === 'GIF');
   const favorites = useMemo(
     () => new Set(gifs.favorites.map(item => item.id)),
     [gifs.favorites],
   );
   const [query, setQuery] = useState('');
+  const [composing, setComposing] = useState(false);
   const [filter, setFilter] = useState('');
   const [active, setActive] = useState('');
   const [management, setManagement] = useState<true | StickerPack>();
+  const gifsFound = useGifSearch(
+    tab === 'GIF' && !management,
+    composing ? '' : query,
+  );
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const scroller = useRef<HTMLDivElement>(null);
@@ -178,8 +184,8 @@ export const StickerBrowser = ({ tab, onTab, onChoose }: Props) => {
               recent: gifs.recent,
               favorites: gifs.favorites,
               pendingFavorites: gifs.pendingFavorites,
-              cached: online.cached,
-              online: online.results.items,
+              cached: gifsFound.cached,
+              online: gifsFound.items,
               onlyFavorites,
             }
           : undefined,
@@ -192,8 +198,8 @@ export const StickerBrowser = ({ tab, onTab, onChoose }: Props) => {
       gifs.recent,
       gifs.favorites,
       gifs.pendingFavorites,
-      online.cached,
-      online.results.items,
+      gifsFound.cached,
+      gifsFound.items,
       onlyFavorites,
     ],
   );
@@ -209,7 +215,6 @@ export const StickerBrowser = ({ tab, onTab, onChoose }: Props) => {
     };
   }, [onChoose, onTab]);
   const search = (event: ChangeEvent<HTMLInputElement>) => {
-    online.reset();
     setError('');
     setQuery(event.target.value);
     setFilter('');
@@ -217,40 +222,39 @@ export const StickerBrowser = ({ tab, onTab, onChoose }: Props) => {
     if (scroller.current) scroller.current.scrollTop = 0;
   };
   const clear = () => {
-    online.reset();
+    setComposing(false);
     setError('');
     setQuery('');
     setFilter('');
     setActive('');
     if (scroller.current) scroller.current.scrollTop = 0;
   };
-  const request = () => {
-    online.request(query);
-    if (scroller.current) scroller.current.scrollTop = 0;
+  const startComposition = () => setComposing(true);
+  const endComposition = () => setComposing(false);
+  const clearSearch = () => {
+    clear();
+    input.current?.focus({ preventScroll: true });
   };
   const submit = (event: KeyboardEvent<HTMLInputElement>) => {
-    if (event.key !== 'Enter' || event.nativeEvent.isComposing || tab !== 'GIF')
+    if (composing || event.nativeEvent.isComposing || tab !== 'GIF') return;
+    if (event.key === 'ArrowDown') {
+      const first = scroller.current?.querySelector<HTMLButtonElement>(
+        '.gif-tile > button:first-child:enabled',
+      );
+      if (first) {
+        event.preventDefault();
+        first.focus();
+      }
       return;
+    }
+    if (event.key !== 'Enter') return;
     event.preventDefault();
     event.stopPropagation();
-    if (query.trim() && !online.results.loading) request();
+    gifsFound.submit();
   };
-  const accept = () => {
-    online.accept(query);
-    input.current?.focus({ preventScroll: true });
-  };
-  const disable = () => {
-    online.disable();
-    input.current?.focus({ preventScroll: true });
-  };
-  const manage = () => {
-    online.disable();
-    setManagement(true);
-  };
-  const removePack = (id: string) => {
-    online.disable();
+  const manage = () => setManagement(true);
+  const removePack = (id: string) =>
     setManagement(library.packs.find(pack => pack.id === id));
-  };
   const back = () => {
     setManagement(undefined);
     clear();
@@ -367,11 +371,16 @@ export const StickerBrowser = ({ tab, onTab, onChoose }: Props) => {
           autoCorrect="off"
           value={query}
           onChange={search}
+          onCompositionStart={startComposition}
+          onCompositionEnd={endComposition}
           onKeyDown={submit}
           maxLength={80}
         />
         {query ? (
-          <Button variant="ghost" aria-label="Cancella ricerca" onClick={clear}>
+          <Button
+            variant="ghost"
+            aria-label="Cancella ricerca"
+            onClick={clearSearch}>
             <X size={18} />
           </Button>
         ) : (
@@ -396,67 +405,36 @@ export const StickerBrowser = ({ tab, onTab, onChoose }: Props) => {
           </div>
         )}
       </div>
-      {tab === 'GIF' && online.consent !== 'asking' && (
-        <div className="gif-search-actions">
-          <Button
-            variant="ghost"
-            onClick={request}
-            disabled={
-              online.results.loading ||
-              (online.consent === 'on' && !query.trim())
-            }>
-            <Globe size={16} /> Cerca online
-          </Button>
-          {online.consent === 'on' && (
-            <Button
-              variant="ghost"
-              aria-label="Disattiva ricerca online"
-              onClick={disable}>
-              Disattiva
-            </Button>
-          )}
-        </div>
-      )}
       <div className="sticker-scroll" ref={scroller} onScroll={trackScroll}>
-        {online.consent === 'asking' ? (
-          <GifConsent
-            hasQuery={!!query.trim()}
-            onAccept={accept}
-            onCancel={disable}
-          />
-        ) : (
-          <>
-            {online.results.loading && <p role="status">Ricerca online…</p>}
-            {online.results.message && (
-              <p role="status">{online.results.message}</p>
-            )}
-            {unavailable && (
-              <p role="alert">Pacchetti personali non disponibili.</p>
-            )}
-            {active === 'recent' && shelves[0]?.id !== 'recent' && (
-              <p role="status">Nessun elemento recente</p>
-            )}
-            {!shelves.length &&
-              !online.results.loading &&
-              !online.results.message && (
-                <p role="status">
-                  {onlyFavorites ? 'Nessuna GIF preferita' : 'Nessun risultato'}
-                </p>
-              )}
-            {shelves.map(pack => (
-              <Tiles
-                key={pack.id}
-                pack={pack}
-                gif={tab === 'GIF'}
-                busy={busy}
-                favorites={favorites}
-                onFavorite={toggleFavorite}
-                onPick={onChoose && choose}
-                onRemove={removePack}
-              />
-            ))}
-          </>
+        {unavailable && !(tab === 'GIF' && query.trim()) && (
+          <p role="alert">Pacchetti personali non disponibili.</p>
         )}
+        {active === 'recent' && shelves[0]?.id !== 'recent' && (
+          <p role="status">Nessun elemento recente</p>
+        )}
+        {!shelves.length && (
+          <p role="status">
+            {onlyFavorites
+              ? 'Nessuna GIF preferita'
+              : gifsFound.loading
+                ? 'Ricerca…'
+                : gifsFound.failed
+                  ? 'Ricerca non disponibile. Riprova tra poco.'
+                  : 'Nessun risultato'}
+          </p>
+        )}
+        {shelves.map(pack => (
+          <Tiles
+            key={pack.id}
+            pack={pack}
+            gif={tab === 'GIF'}
+            busy={busy}
+            favorites={favorites}
+            onFavorite={toggleFavorite}
+            onPick={onChoose && choose}
+            onRemove={removePack}
+          />
+        ))}
       </div>
       {error && <p role="alert">{error}</p>}
       <footer>

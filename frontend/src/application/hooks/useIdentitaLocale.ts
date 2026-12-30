@@ -1,4 +1,11 @@
-import { preferenzeChatCaricate } from '../store/preferenzeChatSlice';
+import {
+  preferenzeChatCaricate,
+  ricercaGifOnlineImpostata,
+} from '../store/preferenzeChatSlice';
+import {
+  canSearchGifsOnline,
+  setGifSearchPermission,
+} from '../../infrastructure/persistence/gifSearchPrivacy';
 import { useEffect } from 'react';
 import type { GroupId, Gruppo } from '../../domain/gruppi';
 import {
@@ -94,6 +101,11 @@ import { sessioniSicureAttive } from '../../infrastructure/secure-session/sessio
 
 const lastNicknameUpdatedAtByTacitusId = new Map<TacitusId, number>();
 
+const restoreGifPrivacy = (dispatch: AppDispatch, saved?: boolean) => {
+  if (saved === false) setGifSearchPermission(false);
+  else if (!canSearchGifsOnline()) dispatch(ricercaGifOnlineImpostata(false));
+};
+
 const hydratePersistedState = async (
   rawIdentity: LocalIdentity,
   dispatch: AppDispatch,
@@ -178,6 +190,7 @@ const hydratePersistedState = async (
       }
     }
   }
+  restoreGifPrivacy(dispatch, persisted?.preferenzeChat?.ricercaGifOnline);
   const identityNicknameUpdatedAt = identity.nicknameUpdatedAt;
   const effectiveNicknameUpdatedAt =
     persisted?.nicknameUpdatedAt !== undefined &&
@@ -255,6 +268,7 @@ export const useGestioneIdentitaLocale = () => {
     memorizzaIdentitaLocale(identity);
     dispatch(statoDispositiviResettato(identity.deviceId!));
     dispatch(outboxSvuotata());
+    restoreGifPrivacy(dispatch);
     dispatch(
       identitaLocaleDisponibile({
         nickname: identity.nickname,
@@ -271,6 +285,7 @@ export const useGestioneIdentitaLocale = () => {
     memorizzaIdentitaLocale(identity);
     dispatch(statoDispositiviResettato(identity.deviceId!));
     dispatch(outboxSvuotata());
+    restoreGifPrivacy(dispatch);
     dispatch(
       identitaLocaleDisponibile({
         nickname: identity.nickname,

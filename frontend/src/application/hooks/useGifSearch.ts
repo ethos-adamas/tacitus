@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import type { Gif } from '../../domain/gif';
 import {
   downloadGif,
@@ -14,6 +14,7 @@ import {
   defaultApplicationPorts,
   requireIdentity,
 } from '../runtime/applicationPorts';
+import { useSelector } from '../store/hooks';
 
 export const readCachedGifFile = async (id: string) => {
   const identity = requireIdentity(defaultApplicationPorts);
@@ -22,19 +23,88 @@ export const readCachedGifFile = async (id: string) => {
 };
 
 type Results = {
+  term: string;
   items: GifPreview[];
   loading: boolean;
-  message?: string;
+  failed: boolean;
 };
-const empty: Results = { items: [], loading: false };
+const empty: Results = { term: '', items: [], loading: false, failed: false };
+const pauseMs = 400;
 
-// Search terms and consent live only for the open panel. Input edits cancel
-// the previous request and never initiate one, even after consent.
-export const useGifSearch = (enabled: boolean) => {
-  const [consent, setConsent] = useState<'off' | 'asking' | 'on'>('off');
+// Two workers share a single ordered page. One broken preview must not hide
+// the others. Only verified media, never the entered terms, enters the cache.
+const loadPage = async (
+  term: string,
+  signal: AbortSignal,
+  publish: (results: Results) => void,
+  updateCache: (items: Gif[]) => void,
+) => {
+  const identity = requireIdentity(defaultApplicationPorts);
+  const current = () =>
+    !signal.aborted && identity === defaultApplicationPorts.getIdentity();
+  const matches = await searchGifs(term, signal);
+  const previews: GifPreview[] = [];
+  let next = 0;
+  const worker = async () => {
+    while (next < matches.length && current()) {
+      const index = next++;
+      const match = matches[index];
+      const local = await readCachedGif(identity, match.id).catch(
+        () => undefined,
+      );
+      if (!current()) return;
+      try {
+        const preview = local ?? (await downloadGif(match, signal));
+        if (!current()) return;
+        if (!local) {
+          // Quota exhaustion must still allow sending the in-memory file.
+          await cacheGif(identity, preview, signal).catch(() => undefined);
+        }
+        if (!current()) return;
+        previews[index] = preview;
+        publish({
+          term,
+          items: previews.filter(Boolean),
+          loading: true,
+          failed: false,
+        });
+      } catch {
+        continue;
+      }
+    }
+  };
+  await Promise.all([worker(), worker()]);
+  if (!current()) return;
+  const items = previews.filter(Boolean);
+  publish({
+    term,
+    items,
+    loading: false,
+    failed: !!matches.length && !items.length,
+  });
+  if (!items.length) return;
+  const updated = await cachedGifs(identity).catch(() => undefined);
+  if (updated && current()) updateCache(updated);
+};
+
+export const useGifSearch = (enabled: boolean, query: string) => {
+  const allowed = useSelector(
+    state =>
+      state.preferenzeChat.ricercaGifOnline !== false &&
+      state.identitaLocale.stato === 'pronta' &&
+      state.connessioneRelay === 'online',
+  );
+  const term =
+    enabled && allowed && globalThis.navigator?.onLine !== false
+      ? query.trim()
+      : '';
   const [cached, setCached] = useState<Gif[]>([]);
   const [results, setResults] = useState(empty);
-  const active = useRef<AbortController | undefined>(undefined);
+  const flush = useRef<(() => void) | undefined>(undefined);
+  // Release the previous page before rendering the new query, including
+  // when the panel stays mounted but the search field has been cleared.
+  if (results.term !== term)
+    setResults(term ? { ...empty, term, loading: true } : empty);
 
   useEffect(() => {
     if (!enabled) return;
@@ -49,91 +119,37 @@ export const useGifSearch = (enabled: boolean) => {
         .catch(() => undefined);
     return () => {
       mounted = false;
-      active.current?.abort();
     };
   }, [enabled]);
 
-  const reset = () => {
-    active.current?.abort();
-    setResults(empty);
-    if (consent === 'asking') setConsent('off');
-  };
-  const disable = () => {
-    reset();
-    setConsent('off');
-  };
-  const run = async (query: string) => {
-    if (!enabled || !query.trim()) return;
-    active.current?.abort();
+  useLayoutEffect(() => {
+    if (!term) return;
     const controller = new AbortController();
-    active.current = controller;
     const { signal } = controller;
-    setResults({ items: [], loading: true });
-    try {
-      const identity = requireIdentity(defaultApplicationPorts);
-      const current = () =>
-        !signal.aborted && identity === defaultApplicationPorts.getIdentity();
-      const matches = await searchGifs(query, signal);
-      let next = 0;
-      const previews: GifPreview[] = [];
-      const worker = async () => {
-        while (next < matches.length && current()) {
-          const index = next++;
-          const match = matches[index];
-          const local = await readCachedGif(identity, match.id).catch(
-            () => undefined,
-          );
-          if (!current()) return;
-          try {
-            const preview = local ?? (await downloadGif(match, signal));
-            if (!current()) return;
-            if (!local) {
-              // Quota exhaustion must still allow sending the in-memory file.
-              await cacheGif(identity, preview, signal).catch(() => undefined);
-            }
-            if (!current()) return;
-            previews[index] = preview;
-            setResults({ items: previews.filter(Boolean), loading: true });
-          } catch {
-            // A missing result must not discard the other matches.
-            continue;
-          }
+    const start = () => {
+      window.clearTimeout(timer);
+      flush.current = undefined;
+      void loadPage(term, signal, setResults, setCached).catch(() => {
+        if (!signal.aborted) {
+          setResults({ ...empty, term, failed: true });
+          flush.current = start;
         }
-      };
-      await Promise.all([worker(), worker()]);
-      if (!current()) return;
-      const updated = await cachedGifs(identity).catch(() => undefined);
-      if (!current()) return;
-      if (updated) setCached(updated);
-      const items = previews.filter(Boolean);
-      setResults({
-        items,
-        loading: false,
-        message: !matches.length
-          ? 'Nessun risultato online.'
-          : !items.length
-            ? 'GIF online non disponibili. Riprova più tardi.'
-            : undefined,
       });
-    } catch (reason) {
-      if (!signal.aborted)
-        setResults({
-          ...empty,
-          message:
-            reason instanceof Error && reason.cause === 'gif-proxy'
-              ? reason.message
-              : 'Ricerca online non disponibile. Riprova più tardi.',
-        });
-    }
+    };
+    const timer = window.setTimeout(start, pauseMs);
+    flush.current = start;
+    return () => {
+      flush.current = undefined;
+      window.clearTimeout(timer);
+      controller.abort();
+    };
+  }, [term]);
+
+  return {
+    items: results.items,
+    loading: results.loading,
+    failed: results.failed,
+    cached,
+    submit: () => flush.current?.(),
   };
-  const request = (query: string) => {
-    if (consent === 'on') void run(query);
-    else setConsent('asking');
-  };
-  const accept = (query: string) => {
-    if (consent !== 'asking') return;
-    setConsent('on');
-    void run(query);
-  };
-  return { consent, cached, results, request, accept, disable, reset };
 };

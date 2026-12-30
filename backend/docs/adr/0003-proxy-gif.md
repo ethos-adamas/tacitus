@@ -2,11 +2,11 @@
 
 ## Stato
 
-Accettata per Tacitus 5.5.0.
+Accettata per Tacitus 5.5.0 e aggiornata per la ricerca unificata in 5.5.1.
 
 ## Contesto
 
-La ricerca locale deve funzionare senza rete. Quando la persona sceglie di cercare online, vuole evitare che il fornitore riceva l'indirizzo IP del Dispositivo, credenziali o informazioni sulla Conversazione. L'invio e la sincronizzazione devono conservare le garanzie degli [allegati cifrati](../../../docs/adr/0005-asynchronous-attachments.md).
+La ricerca locale deve funzionare senza rete. Quando la ricerca online è abilitata, la persona vuole evitare che il fornitore riceva l'indirizzo IP del Dispositivo, credenziali o informazioni sulla Conversazione. L'invio e la sincronizzazione devono conservare le garanzie degli [allegati cifrati](../../../docs/adr/0005-asynchronous-attachments.md).
 
 Le condizioni di [GIPHY](https://developers.giphy.com/docs/api/) e di [KLIPY](https://docs.klipy.com/integration-requirements) escludono un proxy senza accordi specifici. Le [API di Wikimedia Commons](https://commons.wikimedia.org/wiki/Commons:API) consentono la ricerca e offrono [metadati leggibili dal software](https://commons.wikimedia.org/wiki/Commons:Machine-readable_data) per selezionare le licenze ammesse. [Commons non offre video H.264](https://commons.wikimedia.org/wiki/Commons:Video/en). Decodificare e transcodificare file di terzi nel relay introdurrebbe un costo di CPU e memoria a carico delle Sessioni attive.
 
@@ -23,6 +23,7 @@ Il relay incorpora [16 reazioni Tacitus originali](../../media/gif/) con prefiss
 
 Dalla 5.5.1 il relay include anche [14 GIF selezionate](../../media/gif/commons/README.md), ricavate da animazioni e video liberi. Le conversioni avvengono offline prima della compilazione. Anche a Wikimedia indisponibile si possono scaricare cinque GIF di gatti e tre di cani, oltre a reazioni su altri temi. Per le copie incorporate l'identificativo `wm-` lega la pagina al checksum del file distribuito, che può differire dalla sorgente. Il relay serve direttamente quei byte. I client 5.5.0 riconoscono già identificatori e formati.
 
+L'app attende una pausa nella digitazione prima di cercare sul relay, salvo invio esplicito, e unisce i risultati alle corrispondenze locali. L'utente può disabilitare la ricerca online. L'immagine distribuita imposta `GIF_PROVIDER=commons`. L'operatore evita le richieste a Wikimedia impostando `GIF_PROVIDER=tacitus` nel container.
 
 Il relay normalizza una volta le parole italiane e inglesi e consulta il proprio catalogo. Con almeno quattro corrispondenze conclude la ricerca, evitando la divulgazione dei termini e i risultati fuori tema che possono derivare da nomi ambigui. Per esempio, una ricerca generica di «cat» su Commons poteva trovare un movimento di parkour. Con meno di quattro risultati il relay prova a integrare la pagina con altri contenuti. La ricerca esterna ha un limite di 850 ms con due o tre corrispondenze, 1,2 secondi con una e 3 secondi senza corrispondenze. Il relay controlla che i termini siano presenti nel titolo e scarta i duplicati della stessa pagina.
 

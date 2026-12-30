@@ -17,4 +17,5 @@ export type PreferenzeChat = {
   silenziaContatti: Record<TacitusId, MuteChat>;
   ultraPrivacy: boolean;
   anteprimaUltimoMessaggio: boolean;
+  ricercaGifOnline?: boolean;
 };

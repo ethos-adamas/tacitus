@@ -121,6 +121,39 @@ type GifShelves = {
 const normalize = (text: string) =>
   text.toLowerCase().normalize('NFD').replace(/\p{M}/gu, '');
 
+const gifResults = (
+  matches: Shelf[],
+  previews: Choice[],
+  search: string,
+): Shelf[] => {
+  // Keep the first local match in place and mix in the ranked suggestions.
+  // A favorite, cached copy and suggestion can all refer to the same GIF.
+  const direct: Choice[] = [];
+  const related: Choice[] = [];
+  for (const pack of matches) {
+    for (const item of pack.items) {
+      if (normalize(item.title).includes(search)) direct.push(item);
+      else related.push(item);
+    }
+  }
+  const local = [...direct, ...related];
+  const items = new Map<string, Choice>();
+  for (let i = 0; i < Math.max(local.length, previews.length); i++) {
+    if (local[i]) items.set(local[i].id, local[i]);
+    if (previews[i]) items.set(previews[i].id, previews[i]);
+  }
+  return items.size
+    ? [{ id: 'results', name: 'Risultati GIF', items: [...items.values()] }]
+    : [];
+};
+
+const gifKeywords = (item: Choice, pack: Shelf) => {
+  if (pack.id === 'cats' || item.id === 'tc-gatto')
+    return 'gatto gatti cat cats';
+  if (item.id === 'tc-cane') return 'cane cani dog dogs';
+  return item.id.startsWith('tc-') ? item.id.slice(3) : '';
+};
+
 export const stickerShelves = (
   library: StickerLibrary,
   tab: MediaTab,
@@ -177,7 +210,7 @@ export const stickerShelves = (
     if (local.size)
       shelves.push({
         id: 'local',
-        name: 'Sul dispositivo',
+        name: 'Altre GIF',
         items: [...local.values()],
       });
   }
@@ -188,7 +221,13 @@ export const stickerShelves = (
         ...pack,
         items: pack.items.filter((item: Choice) => {
           const label = normalize(
-            [item.title, item.symbol, item.tags, pack.name].join(' '),
+            [
+              item.title,
+              item.symbol,
+              item.tags,
+              pack.name,
+              tab === 'GIF' ? gifKeywords(item, pack) : '',
+            ].join(' '),
           );
           return (
             label.includes(search) &&
@@ -197,12 +236,7 @@ export const stickerShelves = (
         }),
       }))
       .filter(pack => pack.items.length);
-    if (online.size)
-      matches.unshift({
-        id: 'online',
-        name: 'Online',
-        items: [...online.values()],
-      });
+    if (tab === 'GIF') return gifResults(matches, [...online.values()], search);
     return matches;
   }
   return recent.length

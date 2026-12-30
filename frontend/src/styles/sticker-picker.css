@@ -238,39 +238,6 @@
   min-height: 0;
   pointer-events: none;
 }
-.gif-search-actions,
-.gif-consent > div {
-  display: flex;
-  gap: 6px;
-  align-items: center;
-  justify-content: space-between;
-}
-.gif-search-actions {
-  margin: -4px 11px 0;
-}
-.gif-search-actions button,
-.gif-consent button {
-  min-height: 34px;
-  height: 34px;
-  padding: 0 6px;
-  border-radius: var(--radius-control);
-}
-.gif-search-actions button {
-  color: var(--focus);
-}
-.gif-consent h3 {
-  margin: 8px 0;
-  font: 600 calc(16px * var(--ui))/22px var(--font-ui);
-}
-.gif-consent > div {
-  flex-wrap: wrap;
-  justify-content: flex-end;
-  padding-bottom: 6px;
-}
-.gif-consent button {
-  height: 40px;
-  padding-inline: 10px;
-}
 .sticker-browser footer,
 .sticker-management footer,
 .sticker-management > header {

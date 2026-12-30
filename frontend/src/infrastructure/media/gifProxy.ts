@@ -1,44 +1,58 @@
 import type { Gif } from '../../domain/gif';
 import { stickerMimeType, validReactionVideo } from '../files/stickerFormat';
+import { canSearchGifsOnline } from '../persistence/gifSearchPrivacy';
 import { leggiMediaToken } from './mediaSessionToken';
 
 type Match = Pick<Gif, 'id' | 'title'>;
 export type GifPreview = { item: Gif; file: File };
 const maxBytes = 1024 * 1024;
 const controls = /[\p{Cc}\u202a-\u202e\u2066-\u2069]/u;
-const failure = (
-  message = 'Ricerca online non disponibile. Riprova più tardi.',
-) => new Error(message, { cause: 'gif-proxy' });
+const failure = () => new Error('Ricerca GIF non disponibile.');
+
+// Each endpoint has its own quota. A closed panel must not reset a server
+// cooldown. Remember only the deadlines, never terms or account identifiers.
+const retryAt = { search: 0, content: 0 };
 
 const request = async (
   body: { query: string } | { id: string },
   signal: AbortSignal,
 ) => {
   const search = 'query' in body;
+  const endpoint = search ? 'search' : 'content';
   const limit = search ? 16 * 1024 : maxBytes;
   const token = leggiMediaToken();
-  if (!token) throw failure('Connettiti a Tacitus per cercare online.');
-  const response = await fetch(
-    '/ws/media/gif/' + (search ? 'search' : 'content'),
-    {
-      method: 'POST',
-      headers: {
-        Authorization: 'Bearer ' + token,
-        'Content-Type': 'application/json',
-      },
-      body: JSON.stringify(body),
-      signal: AbortSignal.any([signal, AbortSignal.timeout(15_000)]),
-      cache: 'no-store',
-      mode: 'same-origin',
-      credentials: 'omit',
-      redirect: 'error',
-      referrerPolicy: 'no-referrer',
+  if (
+    !token ||
+    !canSearchGifsOnline() ||
+    retryAt[endpoint] > Date.now() ||
+    globalThis.navigator?.onLine === false
+  )
+    throw failure();
+  const response = await fetch('/ws/media/gif/' + endpoint, {
+    method: 'POST',
+    headers: {
+      Authorization: 'Bearer ' + token,
+      'Content-Type': 'application/json',
     },
-  );
+    body: JSON.stringify(body),
+    signal: AbortSignal.any([signal, AbortSignal.timeout(15_000)]),
+    cache: 'no-store',
+    mode: 'same-origin',
+    credentials: 'omit',
+    redirect: 'error',
+    referrerPolicy: 'no-referrer',
+  });
   const reader = response.body?.getReader();
   try {
-    if (response.status === 429)
-      throw failure('Troppe richieste. Riprova tra un minuto.');
+    if (response.status === 429) {
+      const seconds = Number(response.headers.get('Retry-After'));
+      const delay =
+        Number.isSafeInteger(seconds) && seconds > 0
+          ? Math.min(seconds, 3600)
+          : 60;
+      retryAt[endpoint] = Date.now() + delay * 1000;
+      throw failure();
+    }
     const type = response.headers.get('Content-Type')?.split(';')[0].trim();
     if (
       response.status !== 200 ||
@@ -80,8 +94,7 @@ export const searchGifs = async (
   signal: AbortSignal,
 ): Promise<Match[]> => {
   const query = term.trim();
-  if (!query || [...query].length > 80 || controls.test(query))
-    throw failure('Scrivi da 1 a 80 caratteri per cercare online.');
+  if (!query || [...query].length > 80 || controls.test(query)) throw failure();
   const { bytes } = await request({ query }, signal);
   const data: unknown = JSON.parse(
     new TextDecoder('utf-8', { fatal: true }).decode(bytes),
@@ -93,8 +106,9 @@ export const searchGifs = async (
   )
     throw failure();
   const ids = new Set<string>();
-  return data.results.map((entry: unknown) => {
-    if (!fields(entry, 2)) throw failure();
+  // One invalid provider entry must not hide valid matches from this page.
+  return data.results.flatMap((entry: unknown) => {
+    if (!fields(entry, 2)) return [];
     const { id, title } = entry;
     if (
       typeof id !== 'string' ||
@@ -105,9 +119,9 @@ export const searchGifs = async (
       [...title].length > 80 ||
       controls.test(title)
     )
-      throw failure();
+      return [];
     ids.add(id);
-    return { id, title: title.trim() };
+    return [{ id, title: title.trim() }];
   });
 };
 

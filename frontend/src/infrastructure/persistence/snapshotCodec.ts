@@ -1502,6 +1502,8 @@ const parsePreferenzeChat = (raw: unknown): PreferenzeChat => {
   const item = record(raw);
   if (
     typeof item.ultraPrivacy !== 'boolean' ||
+    (item.ricercaGifOnline !== undefined &&
+      typeof item.ricercaGifOnline !== 'boolean') ||
     typeof item.anteprimaUltimoMessaggio !== 'boolean'
   )
     return invalidData();
@@ -1513,6 +1515,9 @@ const parsePreferenzeChat = (raw: unknown): PreferenzeChat => {
   return {
     ultraPrivacy: item.ultraPrivacy,
     anteprimaUltimoMessaggio: item.anteprimaUltimoMessaggio,
+    ...(item.ricercaGifOnline !== undefined
+      ? { ricercaGifOnline: item.ricercaGifOnline }
+      : {}),
     silenziaContatti,
   };
 };

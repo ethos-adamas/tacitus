@@ -1,4 +1,4 @@
-import { readSharedId } from './settingsNavigation.js';
+import { openCategory, readSharedId } from './settingsNavigation.js';
 import { resolve } from 'node:path';
 import { test as base } from './compiledApp.js';
 import { randomUUID } from 'node:crypto';
@@ -154,8 +154,9 @@ const pair = async (first: Page, second: Page) => {
     timeout: 15_000,
   });
 };
-const contact = async (first: Page, second: Page) => {
+const contact = async (first: Page, second: Page, localOnly = false) => {
   const sender = await register(first);
+  if (localOnly) await disableOnlineSearch(first);
   const recipient = await register(second);
   const id = await readSharedId(second);
   await first
@@ -173,11 +174,15 @@ const contact = async (first: Page, second: Page) => {
   await expect(second.getByRole('heading', { name: sender })).toBeVisible();
 };
 
-const activate = async (page: Page) => {
-  await button(page, 'Cerca online').click();
-  await expect(gifPanel(page).getByText(/Wikimedia Commons/)).toBeVisible();
-  await button(page, 'Attiva ricerca online').click();
+const disableOnlineSearch = async (page: Page) => {
+  await openCategory(page, 'Privacy e sicurezza');
+  const toggle = page.getByRole('checkbox', { name: 'Ricerca GIF online' });
+  await expect(toggle).toBeChecked();
+  await toggle.uncheck();
+  await expect(toggle).not.toBeChecked();
+  await page.keyboard.press('Escape');
 };
+
 const expectPlayback = async (video: Locator) => {
   await expect(video).toBeVisible();
   await expect(video).toHaveJSProperty('muted', true);
@@ -194,12 +199,13 @@ const expectImage = async (locator: Locator) => {
     .toBeGreaterThan(0);
 };
 
-test('GIF • ricerca locale disponibile offline e privata per impostazione iniziale', async ({
+test('GIF • ricerca locale sempre disponibile quando la ricerca online è disattivata', async ({
   device,
 }) => {
   // Given
   const { page, gifRequests, forbidden } = await device();
   await register(page);
+  await disableOnlineSearch(page);
   await saved(page);
   await openPicker(page);
   const privateQuery = nickname();
@@ -207,6 +213,8 @@ test('GIF • ricerca locale disponibile offline e privata per impostazione iniz
 
   // When
   await search(page).fill(privateQuery);
+  await search(page).press('Enter');
+  await page.waitForTimeout(800);
   await expect(
     gifPanel(page).getByRole('button', { name: /^Invia / }),
   ).toHaveCount(0);
@@ -224,7 +232,7 @@ test('GIF • la GIF locale arriva nella chat del destinatario senza interrogare
   // Given
   const first = await device();
   const second = await device();
-  await contact(first.page, second.page);
+  await contact(first.page, second.page, true);
   await openPicker(first.page);
 
   // When
@@ -268,7 +276,7 @@ test('GIF • Recenti si aggiorna sul dispositivo collegato dopo l’invio', asy
   expect(second.gifRequests.length).toBe(0);
 });
 
-test('GIF • consenso, proxy, invio e riproduzione automatica MP4 silenziosa in ciclo', async ({
+test('GIF • ricerca automatica, invio e riproduzione automatica MP4 silenziosa in ciclo', async ({
   device,
   browserName,
 }) => {
@@ -277,13 +285,13 @@ test('GIF • consenso, proxy, invio e riproduzione automatica MP4 silenziosa in
   const second = await device();
   await contact(page, second.page);
   await openPicker(page);
-  await search(page).fill('festa');
-  await button(page, 'Cerca online').click();
-  await expect(button(page, 'Attiva ricerca online')).toBeVisible();
-  expect(gifRequests.length).toBe(0);
+  expect(gifRequests).toHaveLength(0);
 
   // When
-  await button(page, 'Attiva ricerca online').click();
+  await search(page).fill('festa');
+  await expect(
+    gifPanel(page).getByRole('button', { name: /online/i }),
+  ).toHaveCount(0);
   const send = button(page, `Invia ${reaction.title}`);
   await expectPlayback(send.locator('video'));
   await expect(button(page, `Invia ${external.title}`)).toBeVisible();
@@ -334,7 +342,6 @@ test('GIF • anche un risultato non inviato né preferito è ricercabile offlin
   await saved(page);
   await openPicker(page);
   await search(page).fill('festa');
-  await activate(page);
   await expectImage(button(page, `Invia ${external.title}`).locator('img'));
   await expectPlayback(
     button(page, `Invia ${reaction.title}`).locator('video'),
@@ -364,6 +371,7 @@ test('GIF • preferite aggiunte e rimosse su dispositivi diversi', async ({
   const first = await device();
   const second = await device();
   await register(first.page);
+  await disableOnlineSearch(first.page);
   await pair(first.page, second.page);
   await saved(first.page);
   await saved(second.page);
@@ -400,7 +408,6 @@ test('GIF • la preferita remota è riproducibile anche offline sul secondo dis
   await saved(second.page);
   await openPicker(first.page);
   await search(first.page).fill('festa');
-  await activate(first.page);
 
   // When
   await button(first.page, `Aggiungi ${reaction.title} alle preferite`).click();
@@ -422,7 +429,7 @@ test('GIF • la preferita remota è riproducibile anche offline sul secondo dis
   expect(second.gifRequests.length).toBe(0);
 });
 
-test('GIF • proxy indisponibile, revoca e cambio chat mantengono privata la ricerca locale', async ({
+test('GIF • il catalogo locale resta disponibile dopo un errore e la disattivazione vale anche cambiando chat', async ({
   device,
 }) => {
   // Given
@@ -433,32 +440,35 @@ test('GIF • proxy indisponibile, revoca e cambio chat mantengono privata la ri
     route.fulfill({ status: 503 }),
   );
   await openPicker(page);
+  const pending = page.waitForResponse(response =>
+    response.url().endsWith('/media/gif/search'),
+  );
   await search(page).fill('festa');
-  await activate(page);
-  await expect(
-    gifPanel(page).getByText(/Ricerca online non disponibile/),
-  ).toBeVisible();
+  expect((await pending).status()).toBe(503);
+  await expect(gifPanel(page)).not.toContainText(/proxy|503|non disponibile/i);
+  await expect(button(page, 'Invia Miao!')).toHaveCount(0);
 
   // When
   await search(page).fill('miao');
   await expect(button(page, 'Invia Miao!')).toBeVisible();
-  await button(page, 'Disattiva ricerca online').click();
-  await search(page).press('Enter');
-  await expect(button(page, 'Attiva ricerca online')).toBeVisible();
-  expect(gifRequests.length).toBe(1);
-  await button(page, 'Attiva ricerca online').click();
-  await expect(
-    gifPanel(page).getByText(/Ricerca online non disponibile/),
-  ).toBeVisible();
+  await page.keyboard.press('Escape');
+  const back = button(page, 'Torna alle conversazioni');
+  if (await back.isVisible()) await back.click();
+  await disableOnlineSearch(page);
+  const count = gifRequests.length;
   await saved(page);
+  await openPicker(page);
+  await search(page).fill('miao');
+  await search(page).press('Enter');
+  await page.waitForTimeout(800);
 
   // Then
-  await openPicker(page);
-  await search(page).fill('festa');
-  await button(page, 'Cerca online').click();
-  await expect(button(page, 'Attiva ricerca online')).toBeVisible();
-  await button(page, 'Annulla').click();
-  expect(gifRequests.length).toBe(2);
+  await expect(button(page, 'Invia Miao!')).toBeVisible();
+  await expect(
+    gifPanel(page).getByRole('button', { name: /online/i }),
+  ).toHaveCount(0);
+  expect(gifRequests).toHaveLength(count);
+  expect(other.gifRequests).toHaveLength(0);
 });
 
 const releases = process.env.TACITUS_RELEASES_DIR;
@@ -493,7 +503,6 @@ if (releases) {
       // When
       await openPicker(page);
       await search(page).fill('festa');
-      await activate(page);
       await button(page, `Invia ${reaction.title}`).click();
       await expectPlayback(page.getByRole('article').locator('video'));
       await textMessage(page, after);
@@ -535,7 +544,6 @@ test('GIF • rimozione di una preferita in attesa di sincronizzazione', async (
   await saved(second.page);
   await openPicker(first.page);
   await search(first.page).fill('festa');
-  await activate(first.page);
   await second.page.route(/\/media\/sync\//, route => route.abort());
 
   // When
@@ -567,7 +575,6 @@ test('GIF • lo stesso MP4 allegato come video richiede il consenso e la riprod
   await contact(page, recipient.page);
   await openPicker(page);
   await search(page).fill('festa');
-  await activate(page);
   await expectPlayback(
     button(page, `Invia ${reaction.title}`).locator('video'),
   );
@@ -611,7 +618,6 @@ for (const width of [390, 1280]) {
     await search(page).fill('festa');
 
     // When
-    await activate(page);
     const send = button(page, `Invia ${reaction.title}`);
     const star = button(page, `Aggiungi ${reaction.title} alle preferite`);
     const movie = send.locator('video');

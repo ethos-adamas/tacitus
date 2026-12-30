@@ -50,7 +50,7 @@ _Avoid_: Backup server-side, casella di posta permanente
 
 **Proxy GIF Tacitus**
 
-Servizio HTTP autenticato dal token media che l'app contatta solo su scelta esplicita dell'utente. Le reazioni Tacitus sono MP4 senza audio. L'immagine distribuita aggiunge GIF animate CC0 o di pubblico dominio da Wikimedia Commons. L'operatore può disattivare Wikimedia con `GIF_PROVIDER=tacitus`. Il relay vede in transito la ricerca e l'anteprima, senza registrarle. Una volta scelta la GIF, il Dispositivo la invia come allegato cifrato. Vedi [ADR 0003](docs/adr/0003-proxy-gif.md).
+Servizio HTTP autenticato dal token media. La ricerca nel pannello GIF combina i risultati del Dispositivo con quelli del relay, salvo disattivazione della ricerca online. Il relay offre reazioni MP4 senza audio e GIF animate CC0 o di pubblico dominio. Con meno di quattro corrispondenze nel catalogo incorporato può consultare anche Wikimedia Commons. L'operatore può disattivare le richieste a Wikimedia con `GIF_PROVIDER=tacitus`. Il relay vede in transito la ricerca e l'anteprima, senza registrarle. Una volta scelta la GIF, il Dispositivo la invia come allegato cifrato. Vedi [ADR 0003](docs/adr/0003-proxy-gif.md).
 
 **Worker Web Push**:
 Il task asincrono separato dal `RelayActor` che cifra payload generici zero-PII (`{"v":1,"event":"new_message"}`) con RFC 8291 (`aes128gcm`), firma JWT VAPID ES256 (RFC 8292), applica coalescing (`5s` per `tacitus_id`), impone controlli anti-SSRF (solo `https://`, blocco IP non globali, DNS IP pinning, `redirect::Policy::none()`, timeout `5s`) e rimuove automaticamente le subscription scadute su HTTP `404`/`410`.

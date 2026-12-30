@@ -5,6 +5,7 @@ import {
 import {
   anteprimaImpostata,
   muteContattiAggiornato,
+  ricercaGifOnlineImpostata,
   ultraPrivacyImpostata,
 } from '../store/preferenzeChatSlice';
 import { messaggioAggiornato } from '../store/modifiche';
@@ -268,6 +269,7 @@ export const buildPersistedState = (
     ...(state.preferenzeChat &&
     (state.preferenzeChat.ultraPrivacy ||
       state.preferenzeChat.anteprimaUltimoMessaggio ||
+      state.preferenzeChat.ricercaGifOnline === false ||
       Object.keys(state.preferenzeChat.silenziaContatti).length > 0)
       ? { preferenzeChat: state.preferenzeChat }
       : {}),
@@ -532,6 +534,7 @@ export const registerPersistenzaListeners = (
       archivioChatImpostato,
       chatArchiviataAlternata,
       anteprimaImpostata,
+      ricercaGifOnlineImpostata,
       muteContattiAggiornato,
       ultraPrivacyImpostata,
       chatArchiviateCaricate,

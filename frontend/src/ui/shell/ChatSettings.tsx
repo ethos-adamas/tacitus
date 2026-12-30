@@ -1,6 +1,9 @@
 import { useDispatch, useSelector } from '../../application/store/hooks';
+import { erroreMostrato } from '../../application/store/feedbackSlice';
+import { setGifSearchPermission } from '../../infrastructure/persistence/gifSearchPrivacy';
 import {
   anteprimaImpostata,
+  ricercaGifOnlineImpostata,
   ultraPrivacyImpostata,
 } from '../../application/store/preferenzeChatSlice';
 import { CheckboxField } from '../kit/Fields';
@@ -28,9 +31,21 @@ export const ChatSettings = () => {
 
 export const PrivacySettings = () => {
   const dispatch = useDispatch();
-  const ultraPrivacy = useSelector(state => state.preferenzeChat.ultraPrivacy);
+  const { ultraPrivacy, ricercaGifOnline } = useSelector(
+    state => state.preferenzeChat,
+  );
   const changePrivacy = (checked: boolean) =>
     dispatch(ultraPrivacyImpostata(checked));
+  const changeGifSearch = (checked: boolean) => {
+    const enabled = setGifSearchPermission(checked);
+    dispatch(ricercaGifOnlineImpostata(enabled));
+    if (checked && !enabled)
+      dispatch(
+        erroreMostrato(
+          'Il browser non consente di salvare la preferenza. La ricerca GIF resta sul dispositivo.',
+        ),
+      );
+  };
 
   return (
     <>
@@ -46,6 +61,17 @@ export const PrivacySettings = () => {
           messaggio o premi Invio per leggerlo per 12 secondi.
         </p>
       )}
+      <CheckboxField
+        label="Ricerca GIF online"
+        checked={ricercaGifOnline !== false}
+        onCheckedChange={changeGifSearch}
+        descriptionId="gif-search-help"
+      />
+      <p id="gif-search-help" className="settings-help">
+        Dopo una breve pausa, le parole che scrivi in «Cerca GIF» vengono
+        inviate a Tacitus, che può inoltrarle a Wikimedia Commons senza indicare
+        la chat. Disattiva per cercare solo sul dispositivo.
+      </p>
     </>
   );
 };

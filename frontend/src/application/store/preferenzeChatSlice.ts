@@ -7,6 +7,7 @@ const initialState: PreferenzeChat = {
   silenziaContatti: {},
   ultraPrivacy: false,
   anteprimaUltimoMessaggio: false,
+  ricercaGifOnline: true,
 };
 
 const preferenzeChatSlice = createSlice({
@@ -16,7 +17,7 @@ const preferenzeChatSlice = createSlice({
     preferenzeChatCaricate: (
       _state,
       { payload }: PayloadAction<PreferenzeChat>,
-    ) => payload,
+    ) => ({ ...initialState, ...payload }),
     muteContattiAggiornato: (
       state,
       { payload }: PayloadAction<{ contatti: TacitusId[]; finoA?: MuteChat }>,
@@ -31,6 +32,9 @@ const preferenzeChatSlice = createSlice({
     },
     anteprimaImpostata: (state, { payload }: PayloadAction<boolean>) => {
       state.anteprimaUltimoMessaggio = payload;
+    },
+    ricercaGifOnlineImpostata: (state, { payload }: PayloadAction<boolean>) => {
+      state.ricercaGifOnline = payload;
     },
   },
   extraReducers: builder => {
@@ -53,5 +57,6 @@ export const {
   muteContattiAggiornato,
   ultraPrivacyImpostata,
   anteprimaImpostata,
+  ricercaGifOnlineImpostata,
 } = preferenzeChatSlice.actions;
 export const preferenzeChatReducer = preferenzeChatSlice.reducer;
