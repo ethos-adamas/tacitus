@@ -131,19 +131,13 @@
 }
 
 :root[data-surface='glass'] .composer::before {
-  z-index: 0;
+  /* Keep the glass behind the grid without repositioning floating controls. */
+  z-index: -1;
   background: var(--glass-composer-bg);
   -webkit-backdrop-filter: blur(22px) saturate(190%);
   backdrop-filter: blur(22px) saturate(190%);
   border-color: var(--glass-composer-border);
   box-shadow: var(--glass-composer-shadow);
-}
-
-:root[data-surface='glass']
-  .composer
-  > :not(.emoji-picker-panel):not(.emoji-suggestions) {
-  position: relative;
-  z-index: 1;
 }
 
 :root[data-surface='glass'] .composer > .composer-attachment {

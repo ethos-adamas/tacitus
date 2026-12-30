@@ -136,7 +136,7 @@
 }
 .format-selection {
   position: absolute;
-  inset: auto auto calc(100% + 4px) 12px;
+  inset: auto auto calc(100% + 8px) 12px;
   display: flex;
   z-index: 5;
   gap: 4px;
@@ -145,6 +145,12 @@
   border-radius: 8px;
   box-shadow: var(--overlay-shadow);
   background: var(--surface);
+}
+.messages-area:has(> .messages > .message.incoming:last-child)
+  ~ .conversation-composer
+  .format-selection {
+  left: auto;
+  right: 12px;
 }
 .format-selection button {
   width: 38px;

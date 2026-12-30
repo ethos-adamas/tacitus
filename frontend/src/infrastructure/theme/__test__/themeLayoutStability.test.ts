@@ -683,8 +683,9 @@ describe('Theme and media layout stability invariants (index.css)', () => {
       glassCss,
       /:root\[data-surface='glass'\]\s+\.composer::before\s*\{([^}]+)\}/,
     );
-    const glassComposerChildrenBlock = extractRuleBody(
-      glassCss,
+    const composer = extractRuleBody(css, /\n\.composer\s*\{([^}]+)\}/);
+    // La formattazione e i suggerimenti flottanti devono restare fuori dalla griglia.
+    expect(glassCss).not.toMatch(
       /:root\[data-surface='glass'\]\s+\.composer\s*>\s*:not\(\.emoji-picker-panel\):not\(\.emoji-suggestions\)\s*\{([^}]+)\}/,
     );
     const glassSettingsPanelBlock = extractRuleBody(
@@ -737,10 +738,9 @@ describe('Theme and media layout stability invariants (index.css)', () => {
     expect(glassMessagesAreaBlock).toMatch(/z-index:\s*1\s*;/);
     expect(glassComposerWrapBlock).toMatch(/grid-row:\s*3\s*;/);
     expect(glassComposerWrapBlock).toMatch(/pointer-events:\s*none\s*;/);
-    expect(glassComposerBeforeBlock).toMatch(/z-index:\s*0\s*;/);
+    expect(glassComposerBeforeBlock).toMatch(/z-index:\s*-1\s*;/);
     expect(glassComposerBeforeBlock).toMatch(/backdrop-filter:\s*blur\(/);
-    expect(glassComposerChildrenBlock).toMatch(/position:\s*relative\s*;/);
-    expect(glassComposerChildrenBlock).toMatch(/z-index:\s*1\s*;/);
+    expect(composer).toMatch(/position:\s*relative\s*;/);
     expect(glassSettingsPanelBlock).toMatch(
       /backdrop-filter:\s*blur\(24px\)\s+saturate\(200%\)\s*;/,
     );
