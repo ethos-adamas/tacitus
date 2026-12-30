@@ -4,16 +4,33 @@ import {
   ultraPrivacyImpostata,
 } from '../../application/store/preferenzeChatSlice';
 import { CheckboxField } from '../kit/Fields';
+import ThemeSelector from './ThemeSelector';
 
 export const ChatSettings = () => {
   const dispatch = useDispatch();
-  const { ultraPrivacy, anteprimaUltimoMessaggio } = useSelector(
-    state => state.preferenzeChat,
+  const preview = useSelector(
+    state => state.preferenzeChat.anteprimaUltimoMessaggio,
   );
-  const changePrivacy = (checked: boolean) =>
-    dispatch(ultraPrivacyImpostata(checked));
   const changePreview = (checked: boolean) =>
     dispatch(anteprimaImpostata(checked));
+
+  return (
+    <>
+      <ThemeSelector />
+      <CheckboxField
+        label="Anteprima ultimo messaggio"
+        checked={preview}
+        onCheckedChange={changePreview}
+      />
+    </>
+  );
+};
+
+export const PrivacySettings = () => {
+  const dispatch = useDispatch();
+  const ultraPrivacy = useSelector(state => state.preferenzeChat.ultraPrivacy);
+  const changePrivacy = (checked: boolean) =>
+    dispatch(ultraPrivacyImpostata(checked));
 
   return (
     <>
@@ -29,11 +46,6 @@ export const ChatSettings = () => {
           messaggio o premi Invio per leggerlo per 12 secondi.
         </p>
       )}
-      <CheckboxField
-        label="Anteprima ultimo messaggio"
-        checked={anteprimaUltimoMessaggio}
-        onCheckedChange={changePreview}
-      />
     </>
   );
 };

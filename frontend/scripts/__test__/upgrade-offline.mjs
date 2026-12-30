@@ -49,10 +49,10 @@ const create = async (context, name) => {
   return { context, page, id };
 };
 const readId = async page => {
-  await page.getByLabel('Impostazioni', { exact: true }).click();
-  const value = await page
-    .locator('.settings-content .identity code')
-    .innerText();
+  await page
+    .getByRole('button', { name: 'Condividi il tuo contatto', exact: true })
+    .click();
+  const value = await page.getByRole('dialog').getByRole('code').innerText();
   await page.keyboard.press('Escape');
   return value;
 };

@@ -1,3 +1,4 @@
+import { openCategory, readTacitusId } from './settingsNavigation.js';
 import {
   expect,
   test,
@@ -649,16 +650,6 @@ const createProjectContext = async (
   return context;
 };
 
-const readTacitusId = async (page: Page): Promise<string> => {
-  await page.getByLabel('Impostazioni', { exact: true }).click();
-  const tacitusId = (
-    await page.locator('.settings-content .identity code').innerText()
-  ).trim();
-  await page.keyboard.press('Escape');
-  await expect(page.locator('.settings-panel')).toHaveCount(0);
-  return tacitusId;
-};
-
 const createPersona = async (
   browser: Browser,
   nickname: string,
@@ -952,7 +943,7 @@ const switchThemeDuringCall = async (
 ): Promise<void> => {
   if (mobile) {
     await ensureConversationListVisible(page);
-    await page.getByLabel('Impostazioni', { exact: true }).click();
+    await openCategory(page, 'Aspetto e chat');
     await page.getByLabel('Tema').selectOption(theme);
     await settleLayout(page);
     await page.keyboard.press('Escape');
@@ -967,7 +958,7 @@ const switchThemeDuringCall = async (
     return;
   }
 
-  await page.getByLabel('Impostazioni', { exact: true }).click();
+  await openCategory(page, 'Aspetto e chat');
   await page.getByLabel('Tema').selectOption(theme);
   await settleLayout(page);
   await page.keyboard.press('Escape');

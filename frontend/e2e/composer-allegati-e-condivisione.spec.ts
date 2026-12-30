@@ -1,3 +1,4 @@
+import { openCategory, readTacitusId } from './settingsNavigation.js';
 import {
   expect,
   test,
@@ -17,15 +18,6 @@ type Persona = {
 };
 
 const THEMES: readonly Theme[] = ['light', 'dark', 'retro', 'evangelion'];
-
-const readTacitusId = async (page: Page): Promise<string> => {
-  await page.getByLabel('Impostazioni', { exact: true }).click();
-  const tacitusId = await page
-    .locator('.settings-content .identity code')
-    .innerText();
-  await page.keyboard.press('Escape');
-  return tacitusId;
-};
 
 const createPersona = async (
   browser: Browser,
@@ -109,7 +101,7 @@ const settleElementAnimations = async (locator: Locator): Promise<void> => {
 
 const selectTheme = async (page: Page, theme: Theme): Promise<void> => {
   await ensureConversationListVisible(page);
-  await page.getByLabel('Impostazioni', { exact: true }).click();
+  await openCategory(page, 'Aspetto e chat');
   await page.getByLabel('Tema').selectOption(theme);
   await expect(page.locator('html')).toHaveAttribute('data-theme', theme);
   await page.keyboard.press('Escape');

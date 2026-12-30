@@ -1,3 +1,4 @@
+import { readTacitusId } from './settingsNavigation.js';
 import {
   expect,
   test,
@@ -10,15 +11,6 @@ type Persona = {
   context: BrowserContext;
   page: Page;
   tacitusId: string;
-};
-
-const readTacitusId = async (page: Page) => {
-  await page.getByLabel('Impostazioni', { exact: true }).click();
-  const tacitusId = await page
-    .locator('.settings-content .identity code')
-    .innerText();
-  await page.keyboard.press('Escape');
-  return tacitusId;
 };
 
 const newProjectContext = async (browser: Browser) => {

@@ -1,3 +1,4 @@
+import { readSharedId } from './settingsNavigation.js';
 import { resolve } from 'node:path';
 import { readFile } from 'node:fs/promises';
 import {
@@ -160,14 +161,6 @@ const register = async (page: Page, nickname: string) => {
   ).toBeVisible();
 };
 
-const readId = async (page: Page) => {
-  await button(page, 'Impostazioni').click();
-  const profile = page.getByRole('dialog', { name: 'Impostazioni Tacitus' });
-  const id = await profile.getByRole('code').innerText();
-  await page.keyboard.press('Escape');
-  return id;
-};
-
 const openChat = async (page: Page, name: string) => {
   if (!(await namedChat(page, name).isVisible())) {
     const back = button(page, 'Torna alle conversazioni');
@@ -190,7 +183,7 @@ const startChat = async (browser: Browser, sender: Page) => {
   const phone = await handheld.newPage();
   await register(sender, author);
   await register(phone, recipient);
-  const id = await readId(phone);
+  const id = await readSharedId(phone);
   await button(sender, 'Aggiungi contatto').first().click();
   await sender.getByRole('textbox', { name: 'Tacitus ID' }).fill(id);
   await button(sender, 'Aggiungi').click();
@@ -211,7 +204,7 @@ const linkDesktop = async (browser: Browser, phone: Page) => {
   await desktop.goto('/');
   const back = button(phone, 'Torna alle conversazioni');
   if (await back.isVisible()) await back.click();
-  const id = await readId(phone);
+  const id = await readSharedId(phone);
   await desktop.getByRole('tab', { name: 'Aggiungi dispositivo' }).click();
   await desktop.getByRole('textbox', { name: /Tacitus ID/ }).fill(id);
   await desktop

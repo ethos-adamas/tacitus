@@ -1,3 +1,4 @@
+import { openCategory, readTacitusId } from './settingsNavigation.js';
 import {
   expect,
   test,
@@ -12,15 +13,6 @@ type Persona = {
   nickname: string;
   page: Page;
   tacitusId: string;
-};
-
-const readTacitusId = async (page: Page): Promise<string> => {
-  await page.getByLabel('Impostazioni', { exact: true }).click();
-  const tacitusId = await page
-    .locator('.settings-content .identity code')
-    .innerText();
-  await page.keyboard.press('Escape');
-  return tacitusId;
 };
 
 const createPersonaInContext = async (
@@ -574,15 +566,13 @@ test.describe('Tacitus 2.1.0 — Risposte, Reazioni, Foto di Gruppo & Mobile UX'
     );
 
     // Check <select> font-size >= 16px in Settings before matching
-    await alicePage.getByLabel('Impostazioni', { exact: true }).click();
+    await openCategory(alicePage, 'Aspetto e chat');
     const selectFontSize = await alicePage
       .getByLabel('Tema')
       .evaluate(el => Number.parseFloat(getComputedStyle(el).fontSize));
     expect(selectFontSize).toBeGreaterThanOrEqual(16);
-    const aliceTacitusId = await alicePage
-      .locator('.settings-content .identity code')
-      .innerText();
     await alicePage.keyboard.press('Escape');
+    const aliceTacitusId = await readTacitusId(alicePage);
 
     const alice: Persona = {
       context: aliceContext,

@@ -21,6 +21,7 @@ import {
 type SettingsPopoverProps = {
   trigger: ReactElement;
   children: ReactNode;
+  labelledBy?: string;
   open?: boolean;
   onOpenChange?: (open: boolean) => void;
 };
@@ -128,6 +129,7 @@ const findControlledTrigger = (
 
 export const SettingsPopover = ({
   children,
+  labelledBy,
   onOpenChange,
   open: controlledOpen,
   trigger,
@@ -247,7 +249,7 @@ export const SettingsPopover = ({
         <PopoverContent
           ref={setContentRef}
           tabIndex={-1}
-          aria-labelledby={headingId}
+          aria-labelledby={labelledBy ?? headingId}
           onOpenAutoFocus={handleOpenAutoFocus}
           onPointerDownOutside={handlePointerDownOutside}
           onKeyDown={handleKeyDown}
@@ -255,9 +257,11 @@ export const SettingsPopover = ({
           className="settings-panel"
           sideOffset={8}
           collisionPadding={16}>
-          <PopoverHeader id={headingId} className="settings-heading">
-            Impostazioni Tacitus
-          </PopoverHeader>
+          {!labelledBy && (
+            <PopoverHeader id={headingId} className="settings-heading">
+              Impostazioni Tacitus
+            </PopoverHeader>
+          )}
           {children}
         </PopoverContent>
       </PopoverPortal>

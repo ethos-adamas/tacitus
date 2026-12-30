@@ -1,3 +1,4 @@
+import { openCategory, readSharedId } from './settingsNavigation.js';
 import { resolve } from 'node:path';
 import { test } from './compiledApp.js';
 import {
@@ -108,14 +109,9 @@ const register = async (page: Page, nickname: string) => {
 };
 
 const profile = (page: Page) =>
-  page.getByRole('dialog', { name: 'Impostazioni Tacitus' });
-
+  page.getByRole('dialog', { name: 'Identità', exact: true });
 const openProfile = async (page: Page) => {
-  if (!(await profile(page).isVisible())) {
-    await page
-      .getByRole('button', { name: 'Impostazioni', exact: true })
-      .click();
-  }
+  if (!(await profile(page).isVisible())) await openCategory(page, 'Identità');
   await expect(profile(page)).toBeVisible();
 };
 
@@ -221,10 +217,7 @@ const backToList = async (page: Page) => {
 
 const readId = async (page: Page) => {
   await backToList(page);
-  await openProfile(page);
-  const id = await profile(page).getByRole('code').innerText();
-  await page.keyboard.press('Escape');
-  return id;
+  return readSharedId(page);
 };
 
 const addContact = async (page: Page, id: string) => {
@@ -299,8 +292,8 @@ const pairDevice = async (browser: Browser, page: Page, initialURL = '/') => {
     .fill('Tablet');
   await other.getByRole('button', { name: 'Genera codice' }).click();
   const invitation = await other.getByRole('code').innerText();
-  await openProfile(page);
-  await profile(page).getByRole('button', { name: 'Dispositivi' }).click();
+  await page.getByLabel('Impostazioni', { exact: true }).click();
+  await page.getByRole('button', { name: 'Dispositivi', exact: true }).click();
   await page
     .getByRole('textbox', { name: 'Codice dispositivo' })
     .fill(invitation);
@@ -676,11 +669,14 @@ if (releases) {
     test.setTimeout(100_000);
     const showVersion = async (device: Page, version: string) => {
       await backToList(device);
-      await openProfile(device);
+      if (version === 'candidate') await openProfile(device);
+      else await device.getByLabel('Impostazioni', { exact: true }).click();
       const marker =
         version === 'candidate'
           ? profile(device).getByRole('group', { name: 'Foto profilo' })
-          : profile(device).getByRole('button', { name: new RegExp(version) });
+          : device
+              .getByRole('dialog', { name: 'Impostazioni Tacitus' })
+              .getByRole('button', { name: new RegExp(version) });
       await expect(marker).toBeVisible({ timeout: 1_000 });
       await device.keyboard.press('Escape');
     };

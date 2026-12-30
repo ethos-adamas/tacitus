@@ -1,3 +1,4 @@
+import { readSharedId } from './settingsNavigation.js';
 import { resolve } from 'node:path';
 import { test as base } from './compiledApp.js';
 import { randomUUID } from 'node:crypto';
@@ -135,12 +136,9 @@ const saved = async (page: Page) => {
   if (await back.isVisible()) await back.click();
   await button(page, /^Messaggi salvati \(/).click();
 };
-const showIdentity = async (page: Page) => {
-  await button(page, 'Impostazioni').click();
-  return page.getByRole('dialog').getByRole('code').innerText();
-};
 const pair = async (first: Page, second: Page) => {
-  const id = await showIdentity(first);
+  const id = await readSharedId(first);
+  await button(first, 'Impostazioni').click();
   await button(first, 'Dispositivi').click();
   await second.getByRole('tab', { name: 'Aggiungi dispositivo' }).click();
   await second.getByRole('textbox', { name: /Tacitus ID/ }).fill(id);
@@ -159,8 +157,7 @@ const pair = async (first: Page, second: Page) => {
 const contact = async (first: Page, second: Page) => {
   const sender = await register(first);
   const recipient = await register(second);
-  const id = await showIdentity(second);
-  await button(second, 'Impostazioni').click();
+  const id = await readSharedId(second);
   await first
     .getByRole('complementary')
     .getByTitle('Aggiungi contatto', { exact: true })

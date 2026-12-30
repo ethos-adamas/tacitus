@@ -123,6 +123,11 @@ const makeRelayDouble = (): RelayCommands => {
   return relay;
 };
 
+const category = (name: string) =>
+  fireEvent.click(screen.getByRole('button', { name }));
+const backToCategories = () =>
+  fireEvent.click(screen.getByRole('button', { name: /Indietro/i }));
+
 const renderHeader = (
   notifications: {
     abilitate: boolean;
@@ -188,27 +193,34 @@ it('mantiene il brand visibile e raccoglie ID, azioni e versione pulita nelle im
   fireEvent.click(screen.getByLabelText('Impostazioni', { exact: true }));
 
   // Then
-  expect(screen.getByText(tacitusId)).toBeDefined();
+  expect(screen.queryByText(tacitusId)).toBeNull();
   expect(screen.getByRole('button', { name: 'Dispositivi' })).toBeDefined();
+  expect(screen.getByText(`Tacitus v${version}`)).toBeDefined();
+  expect(screen.queryByText(/ethos-adamas/i)).toBeNull();
+  category('Identità');
+  expect(screen.getByText(tacitusId)).toBeDefined();
   expect(
     screen.getByRole('button', { name: 'Mostra QR e link' }),
   ).toBeDefined();
   expect(screen.getByRole('button', { name: 'Cambia nickname' })).toBeDefined();
+  backToCategories();
+  category('Privacy e sicurezza');
   expect(
     screen.getByRole('button', { name: 'Blocco con passcode' }),
   ).toBeDefined();
-  expect(screen.getByText(`Tacitus v${version}`)).toBeDefined();
-  expect(screen.queryByText(/ethos-adamas/i)).toBeNull();
 });
 
 it('mostra le opzioni senza testo di aiuto ridondante nello stato predefinito', () => {
   // Given
   renderHeader();
+  category('Dati e archiviazione');
 
   // When / Then
   expect(
     screen.getByRole('checkbox', { name: 'Ricevi foto e file' }),
   ).toBeDefined();
+  backToCategories();
+  category('Notifiche');
   expect(
     screen
       .getByRole('checkbox', { name: 'Notifiche' })
@@ -227,6 +239,7 @@ it('impedisce una seconda richiesta mentre il permesso è pendente', async () =>
     }),
   );
   renderHeader();
+  category('Notifiche');
   const checkbox = screen.getByRole('checkbox', {
     name: 'Notifiche',
   }) as HTMLButtonElement;
@@ -253,6 +266,7 @@ it('impedisce una seconda richiesta mentre il permesso è pendente', async () =>
 it('mostra il motivo e disabilita le notifiche negate', () => {
   // Given
   renderHeader({ abilitate: false, permesso: 'denied' });
+  category('Notifiche');
 
   // When / Then
   const checkbox = screen.getByRole('checkbox', {
@@ -270,6 +284,7 @@ it('mostra il motivo e disabilita le notifiche negate', () => {
 it('disabilita le notifiche e spiega l’ambiente non supportato', () => {
   // Given
   renderHeader({ abilitate: false, permesso: 'unsupported' });
+  category('Notifiche');
 
   // When / Then
   const checkbox = screen.getByRole('checkbox', {
@@ -286,6 +301,7 @@ it('segnala un errore e libera il controllo se la richiesta fallisce', async () 
   // Given
   requestNotificationPermission.mockRejectedValue(new Error('negato'));
   const store = renderHeader();
+  category('Notifiche');
   const checkbox = screen.getByRole('checkbox', {
     name: 'Notifiche',
   }) as HTMLButtonElement;
@@ -307,6 +323,7 @@ it('segnala un errore e libera il controllo se la richiesta fallisce', async () 
 it('disattiva una preferenza già concessa senza un nuovo prompt', async () => {
   // Given
   const store = renderHeader({ abilitate: true, permesso: 'granted' });
+  category('Notifiche');
   const checkbox = screen.getByRole('checkbox', {
     name: 'Notifiche',
   });
@@ -323,6 +340,7 @@ it('disattiva una preferenza già concessa senza un nuovo prompt', async () => {
 it('mostra Suono notifiche su desktop senza testo ridondante e lo disabilita finché Notifiche è spento o bloccato', () => {
   // Given: Notifiche disabilitate
   renderHeader({ abilitate: false, permesso: 'default' });
+  category('Notifiche');
 
   // When
   const soundCheckbox = screen.getByRole('checkbox', {
@@ -337,6 +355,7 @@ it('mostra Suono notifiche su desktop senza testo ridondante e lo disabilita fin
   // Given: Notifiche negate
   cleanup();
   renderHeader({ abilitate: false, permesso: 'denied' });
+  category('Notifiche');
 
   // Then
   expect(
@@ -350,6 +369,7 @@ it('mostra Suono notifiche su desktop senza testo ridondante e lo disabilita fin
   // Given: Notifiche non supportate
   cleanup();
   renderHeader({ abilitate: false, permesso: 'unsupported' });
+  category('Notifiche');
 
   // Then
   expect(
@@ -368,6 +388,7 @@ it('attiva Suono notifiche, salva la preferenza e riproduce l’anteprima solo a
     permesso: 'granted',
     suonoAbilitato: false,
   });
+  category('Notifiche');
   const soundCheckbox = screen.getByRole('checkbox', {
     name: 'Suono notifiche',
   }) as HTMLButtonElement;
@@ -406,6 +427,7 @@ it('mostra la guida iOS per Aggiungi alla schermata Home su iOS Safari non stand
 
   // When
   renderHeader({ abilitate: false, permesso: 'unsupported' });
+  category('Notifiche');
 
   // Then
   const checkbox = screen.getByRole('checkbox', {
@@ -463,6 +485,7 @@ it('iscrive e disiscrive Web Push al toggle di Notifiche quando vapidPublicKey �
     { abilitate: false, permesso: 'default' },
     vapidPublicKey,
   );
+  category('Notifiche');
   const checkbox = screen.getByRole('checkbox', {
     name: 'Notifiche',
   }) as HTMLButtonElement;
@@ -511,6 +534,7 @@ it('iscrive e disiscrive Web Push al toggle di Notifiche quando vapidPublicKey �
 it('mostra lo stato e il messaggio di errore push nelle impostazioni quando pushStato è errore', () => {
   // Given
   const store = renderHeader({ abilitate: true, permesso: 'granted' });
+  category('Notifiche');
 
   // When
   act(() => {
@@ -532,6 +556,7 @@ it('chiude il pannello impostazioni quando apre una sotto-modale come Blocco con
   expect(screen.getByText('Impostazioni Tacitus')).toBeDefined();
 
   // When
+  category('Privacy e sicurezza');
   fireEvent.click(screen.getByRole('button', { name: /Blocco con passcode/i }));
 
   // Then: la modale Blocco con passcode si apre e il pannello impostazioni sottostante si chiude
@@ -587,6 +612,7 @@ it('apre Cambia nickname chiudendo il pannello impostazioni e mostra .connection
   // When: apre Impostazioni e clicca "Cambia nickname"
   const settingsButton = screen.getByLabelText('Impostazioni', { exact: true });
   fireEvent.click(settingsButton);
+  category('Identità');
   fireEvent.click(screen.getByRole('button', { name: 'Cambia nickname' }));
 
   // Then: il pannello impostazioni si chiude e si apre la modale Cambia nickname
@@ -616,6 +642,7 @@ it('ripristina il focus su Impostazioni alla chiusura di ShareIdentityDialog, Ap
 
   // When: apre e chiude "Mostra QR e link"
   fireEvent.click(settingsButton);
+  category('Identità');
   fireEvent.click(screen.getByRole('button', { name: 'Mostra QR e link' }));
   expect(
     await screen.findByRole('heading', { name: 'Il tuo contatto Tacitus' }),
@@ -627,6 +654,7 @@ it('ripristina il focus su Impostazioni alla chiusura di ShareIdentityDialog, Ap
 
   // When: apre e chiude "Blocco con passcode"
   fireEvent.click(settingsButton);
+  category('Privacy e sicurezza');
   fireEvent.click(screen.getByRole('button', { name: /Blocco con passcode/i }));
   expect(
     await screen.findByRole('heading', { name: /Blocco con passcode/i }),
@@ -834,19 +862,26 @@ it('mostra il puntino non letto sul pulsante Impostazioni quando la barra latera
 it('attiva Ultra Privacy e anteprime separatamente solo su richiesta', () => {
   // Given
   renderHeader();
-  const privacy = screen.getByRole('checkbox', { name: 'Ultra Privacy' });
-  const preview = screen.getByRole('checkbox', {
-    name: 'Anteprima ultimo messaggio',
-  });
-  expect(privacy.getAttribute('aria-checked')).toBe('false');
-  expect(preview.getAttribute('aria-checked')).toBe('false');
+  const privacy = () => screen.getByRole('checkbox', { name: 'Ultra Privacy' });
+  const preview = () =>
+    screen.getByRole('checkbox', { name: 'Anteprima ultimo messaggio' });
+  category('Privacy e sicurezza');
+  expect(privacy().getAttribute('aria-checked')).toBe('false');
 
   // When
-  fireEvent.click(privacy);
-  fireEvent.click(preview);
-  fireEvent.click(privacy);
+  fireEvent.click(privacy());
+  expect(privacy().getAttribute('aria-checked')).toBe('true');
+  backToCategories();
+  category('Aspetto e chat');
+  expect(preview().getAttribute('aria-checked')).toBe('false');
+  fireEvent.click(preview());
+  backToCategories();
+  category('Privacy e sicurezza');
+  fireEvent.click(privacy());
 
   // Then
-  expect(privacy.getAttribute('aria-checked')).toBe('false');
-  expect(preview.getAttribute('aria-checked')).toBe('true');
+  expect(privacy().getAttribute('aria-checked')).toBe('false');
+  backToCategories();
+  category('Aspetto e chat');
+  expect(preview().getAttribute('aria-checked')).toBe('true');
 });

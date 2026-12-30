@@ -1,3 +1,4 @@
+import { openCategory } from '../settingsNavigation.js';
 import type { Page } from '@playwright/test';
 import { button, expect, identity, sendMessage, test } from './scenarios.js';
 
@@ -116,7 +117,7 @@ for (const dpr of [2, 3]) {
     }, info) => {
       // Given
       await identity(page, 'neve');
-      await button(page, 'Impostazioni').click();
+      await openCategory(page, 'Privacy e sicurezza');
       await page.getByRole('checkbox', { name: 'Ultra Privacy' }).check();
       await page.keyboard.press('Escape');
       await button(page, /^Messaggi salvati/).click();

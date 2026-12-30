@@ -80,7 +80,12 @@ const setup = async () => {
     </Provider>,
   );
   fireEvent.click(screen.getByLabelText('Impostazioni'));
-  fireEvent.click(await screen.findByText('Dati e archiviazione'));
+  fireEvent.click(
+    await screen.findByRole('button', { name: 'Dati e archiviazione' }),
+  );
+  fireEvent.click(
+    await screen.findByRole('button', { name: 'Gestisci spazio' }),
+  );
   await screen.findByText('vacanze.mp4');
   return { store, file, video, identity };
 };

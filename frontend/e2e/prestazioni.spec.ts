@@ -1,3 +1,4 @@
+import { readTacitusId } from './settingsNavigation.js';
 import {
   chromium,
   expect,
@@ -52,11 +53,7 @@ const createPersona = async (
     'online',
     { timeout: 15_000 },
   );
-  await page.getByLabel('Impostazioni', { exact: true }).click();
-  const tacitusId = await page
-    .locator('.settings-content .identity code')
-    .innerText();
-  await page.keyboard.press('Escape');
+  const tacitusId = await readTacitusId(page);
   return { page, tacitusId };
 };
 

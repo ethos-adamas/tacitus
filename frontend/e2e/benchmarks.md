@@ -23,19 +23,22 @@ TACITUS_URL=http://127.0.0.1:4173 CALL_METRICS="$PWD/misure" CALL_RUN=a1 \
   npx playwright test -c e2e/benchmarks.config.ts calls550.benchmark.ts
 ```
 
-## Digitazione e selezione
+## Digitazione, selezione e impostazioni
 
 La prova confronta una chat vuota e la stessa chat con 180 messaggi alternati tra due partecipanti. Dopo 25 tasti di riscaldamento registra tre sequenze di 68 caratteri, con intervallo richiesto di 16 ms. Il report include l'intervallo effettivo. Testo finale, numero di eventi e validità di ciascun campione sono verificati prima di calcolare le latenze.
 
-| Misura                                                                   | Soglia obbligatoria | Motivo                                                                                                            |
-| ------------------------------------------------------------------------ | ------------------- | ----------------------------------------------------------------------------------------------------------------- |
-| Mediana dei p95 da tasto a fine propagazione dell'evento di input        | < 17 ms             | Un fotogramma a 60 Hz dura 16,67 ms                                                                               |
-| Mediana dei p95 da tasto alla seconda richiesta di fotogramma completata | < 67 ms             | Due fotogrammi per osservare il risultato e due di margine per la pianificazione del browser                      |
-| Aumento della misura precedente dopo 180 messaggi                        | < 17 ms             | La cronologia deve aggiungere meno di un fotogramma                                                               |
-| Mediana del blocco cumulato per replica                                  | < 50 ms             | Per ogni attività lunga si somma solo il tempo oltre i primi 50 ms. Un'attività da 100 ms esaurisce già il budget |
-| Mediana da Ctrl+A alla barra visibile e due fotogrammi                   | < 150 ms            | Include la verifica automatica di visibilità, lasciando meno di un sesto di secondo prima dell'azione successiva  |
+| Misura                                                                                                | Soglia obbligatoria | Motivo                                                                                                            |
+| ----------------------------------------------------------------------------------------------------- | ------------------- | ----------------------------------------------------------------------------------------------------------------- |
+| Mediana dei p95 da tasto a fine propagazione dell'evento di input                                     | < 17 ms             | Un fotogramma a 60 Hz dura 16,67 ms                                                                               |
+| Mediana dei p95 da tasto alla seconda richiesta di fotogramma completata                              | < 67 ms             | Due fotogrammi per osservare il risultato e due di margine per la pianificazione del browser                      |
+| Aumento della misura precedente dopo 180 messaggi                                                     | < 17 ms             | La cronologia deve aggiungere meno di un fotogramma                                                               |
+| Mediana del blocco cumulato per replica                                                               | < 50 ms             | Per ogni attività lunga si somma solo il tempo oltre i primi 50 ms. Un'attività da 100 ms esaurisce già il budget |
+| Mediana da Ctrl+A alla barra visibile e due fotogrammi                                                | < 150 ms            | Include la verifica automatica di visibilità, lasciando meno di un sesto di secondo prima dell'azione successiva  |
+| Mediana dei p95 da Invio sul pulsante Impostazioni al fotogramma successivo alla comparsa del dialogo | < 150 ms            | Stesso budget di risposta dell'apertura della barra di selezione                                                  |
 
 Il p95 indica il tempo entro cui si completa il 95% degli eventi di una replica. Due richieste successive di fotogramma stimano la presentazione del testo. Il test non osserva il monitor fisico. Event Timing è una misura complementare limitata agli eventi segnalati da Chromium.
+
+Per le impostazioni, dopo tre aperture di riscaldamento la prova registra tre serie di dodici aperture da tastiera. Il rilevamento parte dall'evento del tasto Invio e misura il primo fotogramma con un dialogo visibile e quello successivo. La verifica del nome del dialogo conferma che si siano aperte le impostazioni. Il p95 su dodici campioni è il massimo della serie. Il campo `openings` di `typing.json` contiene le singole serie e le mediane dei p95.
 
 La prova ordinaria usa un interlocutore e nessun rallentamento. Impostando `TACITUS_CONTACTS=15` si aggiungono le anteprime e le bozze su più righe e da 3.999 caratteri, anche con Ultra Privacy. Impostando `TACITUS_CPU_RATE=8` si rallenta otto volte il processo di rendering del mittente durante il campionamento. In queste condizioni artificiali il comando mantiene le stesse soglie e può uscire con errore. I file delle misure vengono scritti prima delle asserzioni sui tempi. La prova separata `npm run test:perf` profila anche una cronologia di 500 messaggi e controlla che restino montati al massimo 160 messaggi.
 
@@ -90,3 +93,19 @@ Le colonne riportano i millisecondi della 5.4.0 e della candidata, separati da u
 | 3.999 caratteri con Ultra Privacy |    36,05 → 11,75 |           80,40 → 42,70 | 91,85 → 59,10 |
 
 Entrambe le versioni hanno conservato i 2.448 caratteri misurati. Con la bozza lunga e Ultra Privacy attiva il p95 mediano di Event Timing è sceso da 64 a 32 ms, su 405 e 408 eventi osservati rispettivamente. Senza Ultra Privacy, nella stessa bozza la misura del secondo fotogramma è salita di 8,30 ms e quella di Event Timing è rimasta a 32 ms su tutti i 408 eventi di entrambe le versioni. Il confronto include l'insieme degli interventi nelle due build e non permette di attribuire i cambiamenti a una singola modifica.
+
+### Bozze e apertura delle impostazioni nella 5.5.1
+
+Il confronto riguarda la 5.5.0 e la candidata `5.5.1-preview-1798646476601` su Chromium headless 161.0.8219.4 e AMD Ryzen 7 9700X, con finestra 1440 × 900. Le quattro esecuzioni seguono l'ordine A, B, B, A con rallentamento di 8 volte e 15 contatti. Ogni versione ha conservato i 2.040 tasti misurati nelle cinque condizioni indicate. Il confronto specifico delle bozze esclude la prova aggiuntiva con Ultra Privacy riportata per la versione precedente.
+
+| Condizione              | Fine evento (ms) | Secondo fotogramma (ms) |   Ctrl+A (ms) |
+| ----------------------- | ---------------: | ----------------------: | ------------: |
+| Chat vuota              |     10,10 → 7,90 |           36,30 → 34,35 | 39,35 → 34,40 |
+| 180 messaggi            |      8,25 → 7,20 |           34,35 → 34,35 | 44,05 → 44,15 |
+| Anteprime e 15 contatti |      9,90 → 8,05 |           35,80 → 34,70 | 46,70 → 34,45 |
+| Bozza su più righe      |      9,10 → 7,80 |           38,85 → 35,30 | 32,45 → 39,00 |
+| 3.999 caratteri         |     10,70 → 9,35 |           42,15 → 37,65 | 44,20 → 43,65 |
+
+Le colonne degli eventi e dei fotogrammi mostrano la mediana dei sei p95 per versione. Per la barra di selezione si considera la mediana delle sei durate. La risposta di Ctrl+A con una bozza su più righe è aumentata di 6,55 ms.
+
+Sui due cicli per versione, 72 aperture delle impostazioni hanno dato un p95 mediano di 37,45 → 29,05 ms al primo fotogramma con il dialogo visibile e di 51,55 → 42,45 ms al successivo. Questi tempi dipendono da browser, sistema e carico della macchina e descrivono le build misurate sullo stesso host.

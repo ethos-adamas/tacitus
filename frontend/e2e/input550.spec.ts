@@ -1,3 +1,4 @@
+import { openCategory } from './settingsNavigation.js';
 import { expect, test, type Locator, type Page } from '@playwright/test';
 import { writeFile } from 'node:fs/promises';
 import {
@@ -25,7 +26,7 @@ const evidence = async (name: string, value: unknown) => {
 };
 
 const setTheme = async (page: Page, label: string) => {
-  await page.getByRole('button', { name: 'Impostazioni', exact: true }).click();
+  await openCategory(page, 'Aspetto e chat');
   const theme = page.getByRole('combobox', { name: 'Tema' });
   await theme.selectOption({ label });
   await page.keyboard.press('Escape');

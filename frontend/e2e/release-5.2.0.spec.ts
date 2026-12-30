@@ -1,3 +1,4 @@
+import { enterCategory, readTacitusId } from './settingsNavigation.js';
 import {
   expect,
   test,
@@ -31,6 +32,7 @@ const selectThemeAndWaitForFonts = async (
 ): Promise<void> => {
   await page.getByLabel('Impostazioni', { exact: true }).click();
   await expect(page.locator('.settings-panel')).toBeVisible();
+  await enterCategory(page, 'Aspetto e chat');
   await page.getByLabel('Tema').selectOption(theme);
   await expect(page.locator('html')).toHaveAttribute('data-theme', theme);
   await page.keyboard.press('Escape');
@@ -138,12 +140,7 @@ const createPersona = async (
     'online',
     { timeout: 20_000 },
   );
-  await page.getByLabel('Impostazioni', { exact: true }).click();
-  const tacitusId = (
-    await page.locator('.settings-content .identity code').innerText()
-  ).trim();
-  await page.keyboard.press('Escape');
-  await expect(page.locator('.settings-panel')).toHaveCount(0);
+  const tacitusId = await readTacitusId(page);
   return { context, page, tacitusId, nickname, consoleErrors };
 };
 

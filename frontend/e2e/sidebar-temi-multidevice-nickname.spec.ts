@@ -1,3 +1,4 @@
+import { openCategory, readTacitusId } from './settingsNavigation.js';
 import {
   expect,
   test,
@@ -16,15 +17,6 @@ type Persona = {
 type RectSnapshot = {
   top: number;
   height: number;
-};
-
-const readTacitusId = async (page: Page): Promise<string> => {
-  await page.getByLabel('Impostazioni', { exact: true }).click();
-  const tacitusId = await page
-    .locator('.settings-content .identity code')
-    .innerText();
-  await page.keyboard.press('Escape');
-  return tacitusId;
 };
 
 const createPersonaInContext = async (
@@ -121,7 +113,7 @@ const selectTheme = async (
   page: Page,
   theme: 'light' | 'dark' | 'retro' | 'evangelion',
 ): Promise<void> => {
-  await page.getByLabel('Impostazioni', { exact: true }).click();
+  await openCategory(page, 'Aspetto e chat');
   await page.getByLabel('Tema').selectOption(theme);
   await expect(page.locator('html')).toHaveAttribute('data-theme', theme);
   await page.keyboard.press('Escape');
@@ -826,7 +818,7 @@ test.describe('Tacitus 3.x — Sidebar Geometry, Zero-Layout-Shift, Symmetric Mu
 
     // When: Alice cambia nickname in Impostazioni -> Cambia nickname
     await ensureConversationListVisible(alice.page);
-    await alice.page.getByLabel('Impostazioni', { exact: true }).click();
+    await openCategory(alice.page, 'Identità');
     await alice.page
       .getByRole('button', { name: 'Cambia nickname', exact: true })
       .click();

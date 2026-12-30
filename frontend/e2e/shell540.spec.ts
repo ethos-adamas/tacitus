@@ -1,4 +1,10 @@
 import {
+  backToSettings,
+  enterCategory,
+  openCategory,
+  readTacitusId,
+} from './settingsNavigation.js';
+import {
   expect,
   test,
   type Browser,
@@ -47,11 +53,7 @@ test('GitHub rimane nella barra principale e scompare dalle impostazioni', async
 });
 
 const readId = async (page: Page) => {
-  await settingsButton(page).click();
-  const settings = page.getByRole('dialog', { name: /Impostazioni/ });
-  const id = await settings.getByRole('code').innerText();
-  await page.keyboard.press('Escape');
-  return id;
+  return readTacitusId(page);
 };
 
 const invite = async (page: Page, id: string) => {
@@ -147,10 +149,12 @@ test('Una pressione prolungata seleziona più chat senza aprirle', async ({
 });
 
 const preferences = async (page: Page, privacy: boolean) => {
-  await settingsButton(page).click();
+  await openCategory(page, 'Aspetto e chat');
   await page
     .getByRole('checkbox', { name: 'Anteprima ultimo messaggio' })
     .check();
+  await backToSettings(page);
+  await enterCategory(page, 'Privacy e sicurezza');
   await page
     .getByRole('checkbox', { name: 'Ultra Privacy' })
     .setChecked(privacy);
@@ -184,6 +188,8 @@ test('Ultra Privacy lascia leggibili identità, contatti, anteprime, titolo e bo
   // When
   await preferences(page, true);
 
+  // Keep the pointer clear of the row after closing the category.
+  await page.mouse.move(0, 0);
   // Then
   await expect
     .soft(page.getByRole('button', { name: new RegExp(self) }))

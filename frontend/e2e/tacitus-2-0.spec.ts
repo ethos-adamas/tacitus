@@ -1,3 +1,4 @@
+import { openCategory, readTacitusId } from './settingsNavigation.js';
 import {
   expect,
   test,
@@ -20,15 +21,6 @@ declare global {
     __tacitus20SoundOscillators?: number;
   }
 }
-
-const readTacitusId = async (page: Page): Promise<string> => {
-  await page.getByLabel('Impostazioni', { exact: true }).click();
-  const tacitusId = await page
-    .locator('.settings-content .identity code')
-    .innerText();
-  await page.keyboard.press('Escape');
-  return tacitusId;
-};
 
 const createPersonaInContext = async (
   context: BrowserContext,
@@ -367,7 +359,7 @@ test.describe('Tacitus 2.0.0', () => {
     await bob.page.getByRole('button', { name: /alice_sound/ }).click();
 
     // When: opening Settings before enabling Notifiche
-    await alice.page.getByLabel('Impostazioni', { exact: true }).click();
+    await openCategory(alice.page, 'Notifiche');
     const notifyCheckbox = alice.page.getByRole('checkbox', {
       name: 'Notifiche',
       exact: true,
@@ -406,7 +398,7 @@ test.describe('Tacitus 2.0.0', () => {
     await expect(
       alice.page.getByRole('button', { name: /bob_sound, Online/ }),
     ).toBeVisible({ timeout: 15_000 });
-    await alice.page.getByLabel('Impostazioni', { exact: true }).click();
+    await openCategory(alice.page, 'Notifiche');
     await expect(
       alice.page.getByRole('checkbox', { name: 'Notifiche', exact: true }),
     ).toBeChecked();
@@ -439,7 +431,7 @@ test.describe('Tacitus 2.0.0', () => {
     );
 
     // When: turning Suono notifiche off, notifications stay active without sound
-    await alice.page.getByLabel('Impostazioni', { exact: true }).click();
+    await openCategory(alice.page, 'Notifiche');
     await alice.page
       .getByRole('checkbox', { name: 'Suono notifiche', exact: true })
       .uncheck();
@@ -1214,7 +1206,14 @@ test.describe('Tacitus 2.0.0', () => {
     const settingsPanel = alice.page.locator('.settings-panel');
     await expect(settingsPanel).toBeVisible();
 
-    // Then: il pannello resta dentro il viewport ed è effettivamente scrollabile fino in fondo
+    // Then: the compact index fits the portrait viewport. Check scrolling after rotation.
+    await expect(settingsPanel).toBeInViewport({ ratio: 1 });
+    await alice.page.setViewportSize({ width: 560, height: 320 });
+    await expect
+      .poll(() =>
+        settingsPanel.evaluate(el => el.scrollHeight > el.clientHeight),
+      )
+      .toBe(true);
     const settingsMetrics = await settingsPanel.evaluate(el => {
       const rect = el.getBoundingClientRect();
       el.scrollTop = el.scrollHeight;

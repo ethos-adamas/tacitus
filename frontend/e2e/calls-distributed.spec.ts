@@ -1,3 +1,4 @@
+import { readTacitusId } from './settingsNavigation.js';
 import { mkdirSync } from 'node:fs';
 import { join } from 'node:path';
 import {
@@ -633,15 +634,9 @@ const ensureConversationListVisible = async (page: Page): Promise<void> => {
   }
 };
 
-const readTacitusId = async (page: Page): Promise<string> => {
+const readIdFromList = async (page: Page): Promise<string> => {
   await ensureConversationListVisible(page);
-  await page.getByLabel('Impostazioni', { exact: true }).click();
-  const tacitusId = (
-    await page.locator('.settings-panel .identity code').innerText()
-  ).trim();
-  await page.keyboard.press('Escape');
-  await expect(page.locator('.settings-panel')).toHaveCount(0);
-  return tacitusId;
+  return readTacitusId(page);
 };
 
 const createPersona = async (
@@ -670,7 +665,7 @@ const createPersona = async (
     'online',
     { timeout: 15_000 },
   );
-  const tacitusId = await readTacitusId(page);
+  const tacitusId = await readIdFromList(page);
   return { context, page, tacitusId, nickname, consoleErrors };
 };
 

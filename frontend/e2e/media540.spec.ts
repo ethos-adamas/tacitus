@@ -1,3 +1,4 @@
+import { readTacitusId } from './settingsNavigation.js';
 import { randomUUID } from 'node:crypto';
 import { crc32 } from 'node:zlib';
 import { expect, test as base, type Page } from '@playwright/test';
@@ -54,9 +55,7 @@ const noDownload = async (page: Page) => {
 
 const access = async (page: Page) => {
   const name = await identity(page);
-  await button(page, /^Impostazioni$/i).click();
-  const id = await page.getByRole('dialog').getByRole('code').innerText();
-  await page.keyboard.press('Escape');
+  const id = await readTacitusId(page);
   return { name, id };
 };
 

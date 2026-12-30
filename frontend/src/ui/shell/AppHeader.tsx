@@ -1,27 +1,19 @@
-import { lazy, Suspense, useRef, useState } from 'react';
-import { Copy, HardDrive, Laptop, Lock, QrCode, Settings } from 'lucide-react';
+import { lazy, Suspense, useId, useRef, useState } from 'react';
+import { QrCode, Settings } from 'lucide-react';
 import { useChangelog } from '../../application/hooks/useChangelog';
-import { ricezioneFotoCambiata } from '../../application/store/albumSlice';
 import { messaggiSalvatiSelezionati } from '../../application/store/eventi';
 import Brand from './Brand';
 import { GitHubLink } from './GitHubLink';
 import { useGestioneIdentitaLocale } from '../../application/hooks/useIdentitaLocale';
 import { useImpostazioniNotifiche } from '../../application/hooks/useNotifications';
-import {
-  avvisoMostrato,
-  erroreMostrato,
-} from '../../application/store/feedbackSlice';
+import { erroreMostrato } from '../../application/store/feedbackSlice';
 import { useDispatch, useSelector } from '../../application/store/hooks';
-import { copyTacitusId } from '../../infrastructure/clipboard/clipboard';
 import { isIosBrowserNotInstalled } from '../../infrastructure/notifications/webPush';
 import { ProfilePhoto } from '../identity/ProfilePhoto';
-import { ProfilePhotoSettings } from '../identity/ProfilePhotoSettings';
 import { Button } from '../kit/Button';
 import { CheckboxField } from '../kit/Fields';
-import { ConfirmDialog } from '../kit/ConfirmDialog';
 import { SettingsPopover } from '../kit/SettingsPopover';
-import ThemeSelector from './ThemeSelector';
-import { ChatSettings } from './ChatSettings';
+import { SettingsPanel } from './SettingsPanel';
 import { ChangelogTriggerButton, SettingsFooter } from './SettingsFooter';
 
 const DataStorageDialog = lazy(() => import('../storage/DataStorageDialog'));
@@ -41,7 +33,6 @@ const ChangeNicknameDialog = lazy(
 
 const AppHeader = () => {
   const dispatch = useDispatch();
-  const fotoAbilitate = useSelector(state => state.album.preferenze.abilitate);
   const connection = useSelector(state => state.connessioneRelay);
   const identitaState = useSelector(state => state.identitaLocale);
   const savedMessagesOpen = useSelector(state => state.messaggiSalvati.aperta);
@@ -54,6 +45,7 @@ const AppHeader = () => {
   const { versioneCorrente, ultimaVersioneLetta, nonLetto, segnaComeLetto } =
     useChangelog();
   const [notificationsPending, setNotificationsPending] = useState(false);
+  const settingsHeadingId = useId();
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [shareOpen, setShareOpen] = useState(false);
   const [changeNicknameOpen, setChangeNicknameOpen] = useState(false);
@@ -150,18 +142,6 @@ const AppHeader = () => {
   const identity = identitaState.identita;
   const appLockEnabled = identitaState.appLockAttivo;
 
-  const shareIdentity = async () => {
-    try {
-      await copyTacitusId(identity.tacitusId);
-      dispatch(avvisoMostrato('Tacitus ID copiato.'));
-    } catch {
-      dispatch(erroreMostrato('Copia del Tacitus ID non riuscita.'));
-    }
-  };
-
-  const togglePhotos = (enabled: boolean) =>
-    dispatch(ricezioneFotoCambiata(enabled));
-
   const iosInstallHint = isIosBrowserNotInstalled();
 
   const changeNotifications = async (nextChecked: boolean) => {
@@ -225,6 +205,7 @@ const AppHeader = () => {
             onClick={openChangelogFromHeader}
           />
           <SettingsPopover
+            labelledBy={settingsHeadingId}
             open={settingsOpen}
             onOpenChange={setSettingsOpen}
             trigger={
@@ -241,91 +222,51 @@ const AppHeader = () => {
               </Button>
             }>
             {settingsOpen && (
-              <div className="settings-content">
-                <div className="identity">
-                  <strong data-private>{identity.nickname}</strong>
-                  <code data-private>{identity.tacitusId}</code>
-                  <ProfilePhotoSettings
-                    key={identity.tacitusId}
-                    name={identity.nickname}
+              <SettingsPanel
+                headingId={settingsHeadingId}
+                identity={identity}
+                appLockEnabled={appLockEnabled}
+                onShare={openShare}
+                onChangeNickname={openChangeNickname}
+                onOpenDevices={openDevices}
+                onOpenStorage={openStorage}
+                onOpenAppLock={openAppLock}
+                onLock={lockNow}
+                onDelete={cancella}
+                notifications={
+                  <>
+                    <CheckboxField
+                      id="notifications-setting"
+                      label="Notifiche"
+                      checked={notifiche.abilitate}
+                      disabled={notificationsDisabled}
+                      onCheckedChange={changeNotifications}
+                      descriptionId={
+                        notificationsHelp ? 'notifications-help' : undefined
+                      }
+                    />
+                    {notificationsHelp && (
+                      <p id="notifications-help" className="settings-help">
+                        {notificationsHelp}
+                      </p>
+                    )}
+                    <CheckboxField
+                      id="notifications-sound-setting"
+                      label="Suono notifiche"
+                      checked={notifiche.suonoAbilitato}
+                      disabled={soundDisabled}
+                      onCheckedChange={changeNotificationSound}
+                    />
+                  </>
+                }
+                footer={
+                  <SettingsFooter
+                    version={versioneCorrente}
+                    unread={nonLetto}
+                    onOpenChangelog={openChangelogFromSettings}
                   />
-                  <div className="identity-actions">
-                    <Button variant="primary" onClick={openShare}>
-                      <QrCode size={18} aria-hidden="true" />
-                      Mostra QR e link
-                    </Button>
-                    <Button onClick={shareIdentity}>
-                      <Copy size={18} aria-hidden="true" />
-                      Copia Tacitus ID
-                    </Button>
-                    <Button onClick={openChangeNickname}>
-                      Cambia nickname
-                    </Button>
-                  </div>
-                </div>
-                <ThemeSelector />
-                <ChatSettings />
-                <CheckboxField
-                  checked={fotoAbilitate}
-                  label="Ricevi foto e file"
-                  onCheckedChange={togglePhotos}
-                />
-                <CheckboxField
-                  id="notifications-setting"
-                  label="Notifiche"
-                  checked={notifiche.abilitate}
-                  disabled={notificationsDisabled}
-                  onCheckedChange={changeNotifications}
-                  descriptionId={
-                    notificationsHelp ? 'notifications-help' : undefined
-                  }
-                />
-                {notificationsHelp && (
-                  <p id="notifications-help" className="settings-help">
-                    {notificationsHelp}
-                  </p>
-                )}
-                <CheckboxField
-                  id="notifications-sound-setting"
-                  label="Suono notifiche"
-                  checked={notifiche.suonoAbilitato}
-                  disabled={soundDisabled}
-                  onCheckedChange={changeNotificationSound}
-                />
-                <div className="settings-security-actions">
-                  <Button type="button" onClick={openStorage}>
-                    <HardDrive size={16} aria-hidden="true" />
-                    Dati e archiviazione
-                  </Button>
-                  <Button type="button" onClick={openDevices}>
-                    <Laptop size={16} aria-hidden="true" />
-                    Dispositivi
-                  </Button>
-                  <Button type="button" onClick={openAppLock}>
-                    <Lock size={16} aria-hidden="true" />
-                    {appLockEnabled
-                      ? 'Blocco con passcode (attivo)'
-                      : 'Blocco con passcode'}
-                  </Button>
-                  {appLockEnabled && (
-                    <Button type="button" variant="ghost" onClick={lockNow}>
-                      Blocca ora
-                    </Button>
-                  )}
-                </div>
-                <ConfirmDialog
-                  trigger={<Button variant="danger">Cancella dati</Button>}
-                  title="Cancellare definitivamente i dati?"
-                  description="Cancella identità, contatti e conversazioni da questo dispositivo."
-                  confirmLabel="Cancella definitivamente"
-                  onConfirm={cancella}
-                />
-                <SettingsFooter
-                  version={versioneCorrente}
-                  unread={nonLetto}
-                  onOpenChangelog={openChangelogFromSettings}
-                />
-              </div>
+                }
+              />
             )}
           </SettingsPopover>
         </div>

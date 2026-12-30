@@ -1,4 +1,9 @@
 import {
+  backToSettings,
+  openCategory,
+  readTacitusId,
+} from './settingsNavigation.js';
+import {
   expect,
   test,
   type Browser,
@@ -282,12 +287,7 @@ const createPersona = async (
     { timeout: 20_000 },
   );
 
-  await page.getByLabel('Impostazioni', { exact: true }).click();
-  const tacitusId = (
-    await page.locator('.settings-content .identity code').innerText()
-  ).trim();
-  await page.keyboard.press('Escape');
-  await expect(page.locator('.settings-panel')).toHaveCount(0);
+  const tacitusId = await readTacitusId(page);
 
   return { context, page, tacitusId, nickname, consoleErrors };
 };
@@ -349,7 +349,7 @@ const matchContacts = async (alice: Persona, bob: Persona): Promise<void> => {
 
 const setTheme = async (page: Page, theme: Theme): Promise<void> => {
   await ensureConversationListVisible(page);
-  await page.getByLabel('Impostazioni', { exact: true }).click();
+  await openCategory(page, 'Aspetto e chat');
   await page.getByLabel('Tema').selectOption(theme);
   await settleLayout(page);
   await page.keyboard.press('Escape');
@@ -539,7 +539,7 @@ test.describe('Tacitus 5.0.1 — Live User Bug Regression E2E Suite', () => {
 
     try {
       // When: user triggers a notice toast via "Copia Tacitus ID" in Settings
-      await alice.page.getByLabel('Impostazioni', { exact: true }).click();
+      await openCategory(alice.page, 'Identità');
       await expect(alice.page.locator('.settings-panel')).toBeVisible();
       await alice.page
         .getByRole('button', { name: 'Copia Tacitus ID', exact: true })
@@ -556,6 +556,7 @@ test.describe('Tacitus 5.0.1 — Live User Bug Regression E2E Suite', () => {
       );
 
       // When: user opens the central Changelog modal ("Novità e versioni")
+      await backToSettings(alice.page);
       await alice.page.locator('.settings-changelog-button').click();
       const modal = alice.page.locator('.app-modal-dialog');
       await expect(modal).toBeVisible({ timeout: 5_000 });

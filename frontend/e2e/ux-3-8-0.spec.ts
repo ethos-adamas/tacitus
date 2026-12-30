@@ -1,3 +1,4 @@
+import { openCategory, readTacitusId } from './settingsNavigation.js';
 import {
   expect,
   test,
@@ -109,12 +110,7 @@ const createPersona = async (
     'online',
     { timeout: 15_000 },
   );
-  await page.getByLabel('Impostazioni', { exact: true }).click();
-  const tacitusId = (
-    await page.locator('.settings-panel .identity code').innerText()
-  ).trim();
-  await page.keyboard.press('Escape');
-  await expect(page.locator('.settings-panel')).toHaveCount(0);
+  const tacitusId = await readTacitusId(page);
   return { context, page, tacitusId, nickname };
 };
 
@@ -193,7 +189,7 @@ const selectTheme = async (
   theme: 'light' | 'dark',
 ): Promise<void> => {
   await ensureConversationListVisible(page);
-  await page.getByLabel('Impostazioni', { exact: true }).click();
+  await openCategory(page, 'Aspetto e chat');
   await page.getByLabel('Tema').selectOption(theme);
   await page.keyboard.press('Escape');
   await expect(page.locator('.settings-panel')).toHaveCount(0);
@@ -287,7 +283,7 @@ test.describe('Tacitus 3.8.0 — UX, Menzioni, Emoji Frequency, Reazioni, Pin & 
 
       // When: Alice apre le Impostazioni in tema Chiaro
       await ensureConversationListVisible(alice.page);
-      await alice.page.getByLabel('Impostazioni', { exact: true }).click();
+      await openCategory(alice.page, 'Identità');
       const qrButton = alice.page.getByRole('button', {
         name: 'Mostra QR e link',
         exact: true,

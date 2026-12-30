@@ -1,3 +1,4 @@
+import { enterCategory } from './settingsNavigation.js';
 import { readFileSync } from 'node:fs';
 import {
   expect,
@@ -106,6 +107,7 @@ const selectTheme = async (page: Page, theme: Theme): Promise<void> => {
   await ensureConversationListVisible(page);
   await page.getByLabel('Impostazioni', { exact: true }).click();
   await expect(page.locator('.settings-panel')).toBeVisible();
+  await enterCategory(page, 'Aspetto e chat');
   await page.getByLabel('Tema').selectOption(theme);
   await expect(page.locator('html')).toHaveAttribute('data-theme', theme);
   await page.keyboard.press('Escape');

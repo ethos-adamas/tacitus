@@ -1,3 +1,9 @@
+import {
+  backToSettings,
+  enterCategory,
+  openCategory,
+  readTacitusId,
+} from './settingsNavigation.js';
 import { readFileSync } from 'node:fs';
 import {
   expect,
@@ -12,15 +18,6 @@ type Persona = {
   nickname: string;
   page: Page;
   tacitusId: string;
-};
-
-const readTacitusId = async (page: Page) => {
-  await page.getByLabel('Impostazioni', { exact: true }).click();
-  const tacitusId = await page
-    .locator('.settings-content .identity code')
-    .innerText();
-  await page.keyboard.press('Escape');
-  return tacitusId;
 };
 
 declare global {
@@ -458,7 +455,7 @@ test.describe('use case della Messaggistica privata', () => {
     await bob.page.getByRole('button', { name: /alice_notification/ }).click();
 
     // When
-    await alice.page.getByLabel('Impostazioni', { exact: true }).click();
+    await openCategory(alice.page, 'Notifiche');
     await alice.page
       .getByRole('checkbox', { name: 'Notifiche', exact: true })
       .check();
@@ -511,7 +508,7 @@ test.describe('use case della Messaggistica privata', () => {
     const alice = await createPersonaInContext(context, 'alice_denied');
 
     // When
-    await alice.page.getByLabel('Impostazioni', { exact: true }).click();
+    await openCategory(alice.page, 'Notifiche');
     const checkbox = alice.page.getByRole('checkbox', {
       name: 'Notifiche',
       exact: true,
@@ -540,7 +537,7 @@ test.describe('use case della Messaggistica privata', () => {
     const alice = await createPersonaInContext(context, 'alice_unsupported');
 
     // When
-    await alice.page.getByLabel('Impostazioni', { exact: true }).click();
+    await openCategory(alice.page, 'Notifiche');
     const checkbox = alice.page.getByRole('checkbox', {
       name: 'Notifiche',
       exact: true,
@@ -577,7 +574,7 @@ test.describe('use case della Messaggistica privata', () => {
     const alice = await createPersonaInContext(context, 'alice_error');
 
     // When
-    await alice.page.getByLabel('Impostazioni', { exact: true }).click();
+    await openCategory(alice.page, 'Notifiche');
     const checkbox = alice.page.getByRole('checkbox', {
       name: 'Notifiche',
       exact: true,
@@ -836,6 +833,7 @@ test('Regressione UI #23: font e preferenze coerenti', async ({ browser }) => {
 
   for (const theme of ['retro', 'light', 'dark', 'retro']) {
     const returnToConversation = await openSettings(alice.page);
+    await enterCategory(alice.page, 'Aspetto e chat');
     await alice.page.getByLabel('Tema').selectOption(theme);
     await settleLayout(alice.page);
     const fonts = await alice.page.evaluate(async () => {
@@ -945,7 +943,7 @@ test('Regressione UI: il compositore mantiene testo, focus e spazio durante il r
   // When / Then: settings live in the list header, visible at desktop width
   for (const theme of ['light', 'dark', 'retro']) {
     await alice.page.setViewportSize({ width: 1280, height: 800 });
-    await alice.page.getByLabel('Impostazioni', { exact: true }).click();
+    await openCategory(alice.page, 'Aspetto e chat');
     await alice.page.getByLabel('Tema').selectOption(theme);
     await alice.page.keyboard.press('Escape');
     await settleLayout(alice.page);
@@ -1051,7 +1049,7 @@ test('Regressione UI: Contatti riducibili, impostazioni distinte e timestamp per
     alice.page.getByLabel('Impostazioni del contatto', { exact: true }),
   ).toHaveAttribute('title', 'Opzioni di bob_catene');
   for (const theme of ['light', 'dark', 'retro']) {
-    await alice.page.getByLabel('Impostazioni', { exact: true }).click();
+    await openCategory(alice.page, 'Aspetto e chat');
     await alice.page.getByLabel('Tema').selectOption(theme);
     await alice.page.keyboard.press('Escape');
     await alice.page
@@ -1185,11 +1183,15 @@ test('le impostazioni sono raccolte sotto l’ingranaggio', async ({
   await expect(
     alice.page.getByRole('button', { name: 'Cancella dati' }),
   ).not.toBeVisible();
-  await alice.page.getByLabel('Impostazioni', { exact: true }).click();
+  await openCategory(alice.page, 'Dati e archiviazione');
   await expect(
     alice.page.getByRole('button', { name: 'Cancella dati' }),
   ).toBeVisible();
+  await backToSettings(alice.page);
+  await enterCategory(alice.page, 'Aspetto e chat');
   await expect(alice.page.getByLabel('Tema')).toHaveValue('system');
+  await backToSettings(alice.page);
+  await enterCategory(alice.page, 'Notifiche');
   await expect(
     alice.page.getByRole('checkbox', { name: 'Notifiche', exact: true }),
   ).toBeVisible();
@@ -1609,6 +1611,7 @@ test('Album: consenso iniziale, accettazione successiva, persistenza e revoca', 
     .selectOption('allow');
   await bob.page.getByRole('button', { name: 'Chiudi' }).last().click();
   const returnToAlice = await openSettings(bob.page);
+  await enterCategory(bob.page, 'Dati e archiviazione');
   await bob.page.getByText('Ricevi foto e file', { exact: true }).click();
   await bob.page.getByLabel('Impostazioni', { exact: true }).click();
   await returnToAlice();
@@ -1756,7 +1759,7 @@ test('Regressione UI #19/#25: anteprima foto minimale, centrata e navigabile', a
 
   // When / Then: the photo opens centered and unzoomed in every theme and size
   for (const theme of ['light', 'dark', 'retro']) {
-    await alice.page.getByLabel('Impostazioni', { exact: true }).click();
+    await openCategory(alice.page, 'Aspetto e chat');
     await alice.page.getByLabel('Tema').selectOption(theme);
     await alice.page.keyboard.press('Escape');
     for (const [width, height] of [

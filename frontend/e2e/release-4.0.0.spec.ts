@@ -1,3 +1,4 @@
+import { openCategory, readTacitusId } from './settingsNavigation.js';
 import { mkdirSync } from 'node:fs';
 import { join } from 'node:path';
 import {
@@ -113,15 +114,9 @@ const ensureConversationListVisible = async (page: Page): Promise<void> => {
   }
 };
 
-const readTacitusId = async (page: Page): Promise<string> => {
+const readIdFromList = async (page: Page): Promise<string> => {
   await ensureConversationListVisible(page);
-  await page.getByLabel('Impostazioni', { exact: true }).click();
-  const tacitusId = (
-    await page.locator('.settings-panel .identity code').innerText()
-  ).trim();
-  await page.keyboard.press('Escape');
-  await expect(page.locator('.settings-panel')).toHaveCount(0);
-  return tacitusId;
+  return readTacitusId(page);
 };
 
 const createPersonaInContext = async (
@@ -146,7 +141,7 @@ const createPersonaInContext = async (
     'online',
     { timeout: 15_000 },
   );
-  const tacitusId = await readTacitusId(page);
+  const tacitusId = await readIdFromList(page);
   return { context, page, tacitusId, nickname, consoleErrors };
 };
 
@@ -252,7 +247,7 @@ const createGroupWithMembers = async (
 
 const selectTheme = async (page: Page, theme: Theme): Promise<void> => {
   await ensureConversationListVisible(page);
-  await page.getByLabel('Impostazioni', { exact: true }).click();
+  await openCategory(page, 'Aspetto e chat');
   await page.getByLabel('Tema').selectOption(theme);
   await expect(page.locator('html')).toHaveAttribute('data-theme', theme);
   await page.keyboard.press('Escape');

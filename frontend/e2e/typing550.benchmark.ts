@@ -1,3 +1,8 @@
+import {
+  openCategory,
+  backToSettings,
+  enterCategory,
+} from './settingsNavigation.js';
 import { expect, test, type Browser, type Page } from '@playwright/test';
 import { cpus, availableParallelism, platform, arch, loadavg } from 'node:os';
 import { writeFile } from 'node:fs/promises';
@@ -45,8 +50,25 @@ const populate = async (page: Page, friend: Page) => {
   await page.bringToFront();
 };
 
+// A comparison URL may serve a historical client with all controls on one screen.
+const openBenchmarkCategory = async (
+  page: Page,
+  name: 'Aspetto e chat' | 'Privacy e sicurezza',
+) => {
+  if (!process.env.TACITUS_URL) {
+    await openCategory(page, name);
+    return true;
+  }
+  await page.getByLabel('Impostazioni', { exact: true }).click();
+  const grouped = await page
+    .getByRole('button', { name, exact: true })
+    .isVisible();
+  if (grouped) await enterCategory(page, name);
+  return grouped;
+};
+
 const addContacts = async (page: Page, browser: Browser) => {
-  await page.getByRole('button', { name: 'Impostazioni', exact: true }).click();
+  await openBenchmarkCategory(page, 'Aspetto e chat');
   await page
     .getByRole('checkbox', { name: 'Anteprima ultimo messaggio' })
     .check();
@@ -242,7 +264,90 @@ const benchmark = async (page: Page, prefix = '') => {
   }
 };
 
-test('la digitazione resta fluida anche con una conversazione lunga', async ({
+const openOnce = async (page: Page) => {
+  const button = page.getByRole('button', {
+    name: 'Impostazioni',
+    exact: true,
+  });
+  await button.focus();
+  const measurement = await button.evaluateHandle(target => {
+    let key = 0;
+    return {
+      result: new Promise<{ visible: number; present: number }>(resolve => {
+        target.addEventListener(
+          'keydown',
+          event => {
+            key = event.timeStamp;
+            const nextFrame = () => {
+              const dialog = document.querySelector<HTMLElement>(
+                '[role="dialog"],dialog[open]',
+              );
+              if (
+                !dialog ||
+                !dialog.getBoundingClientRect().height ||
+                getComputedStyle(dialog).visibility !== 'visible'
+              ) {
+                requestAnimationFrame(nextFrame);
+                return;
+              }
+              const visible = performance.now() - key;
+              requestAnimationFrame(() =>
+                resolve({ visible, present: performance.now() - key }),
+              );
+            };
+            requestAnimationFrame(nextFrame);
+          },
+          { once: true },
+        );
+      }),
+    };
+  });
+  await page.keyboard.press('Enter');
+  await expect(
+    page.getByRole('dialog', { name: 'Impostazioni Tacitus', exact: true }),
+  ).toBeVisible();
+  const sample = await measurement.evaluate(record => record.result);
+  await measurement.dispose();
+  await page.keyboard.press('Escape');
+  await expect(
+    page.getByRole('dialog', { name: 'Impostazioni Tacitus', exact: true }),
+  ).toBeHidden();
+  return sample;
+};
+
+const settingsLatency = async (page: Page) => {
+  const session = await page.context().newCDPSession(page);
+  await session.send('Emulation.setCPUThrottlingRate', { rate: cpuRate });
+  try {
+    for (let i = 0; i < 3; i++) await openOnce(page);
+    const runs = [];
+    for (let i = 0; i < repeats; i++) {
+      const trials = [];
+      for (let trial = 0; trial < 12; trial++)
+        trials.push(await openOnce(page));
+      runs.push({
+        visible: stats(trials.map(t => t.visible)),
+        present: stats(trials.map(t => t.present)),
+      });
+    }
+    const median = {
+      visibleP95: percentile(
+        runs.map(run => run.visible.p95),
+        0.5,
+      ),
+      presentP95: percentile(
+        runs.map(run => run.present.p95),
+        0.5,
+      ),
+    };
+    return { runs, median };
+  } finally {
+    await session.send('Emulation.setCPUThrottlingRate', { rate: 1 });
+    await session.detach();
+  }
+};
+
+test('digitazione e apertura delle impostazioni restano rapide anche in una chat lunga', async ({
   browser,
   page,
 }, info) => {
@@ -286,18 +391,29 @@ test('la digitazione resta fluida anche con una conversazione lunga', async ({
       scenarios.multiline = await benchmark(page, paragraph);
       scenarios.nearLimit = await benchmark(page, longDraft);
 
-      await page
-        .getByRole('button', { name: 'Impostazioni', exact: true })
-        .click();
+      const categorized = await openBenchmarkCategory(
+        page,
+        'Privacy e sicurezza',
+      );
       await page.getByRole('checkbox', { name: 'Ultra Privacy' }).check();
+      if (categorized) {
+        await backToSettings(page);
+        await enterCategory(page, 'Aspetto e chat');
+      }
       await expect(
         page.getByRole('checkbox', { name: 'Anteprima ultimo messaggio' }),
       ).toBeChecked();
       await page.keyboard.press('Escape');
       scenarios.privacyNearLimit = await benchmark(page, longDraft);
     }
+    const openings = await settingsLatency(page);
+    console.log('Apertura impostazioni', openings.median);
     const result = JSON.stringify(
-      { environment: { ...environment, endLoad: loadavg() }, ...scenarios },
+      {
+        environment: { ...environment, endLoad: loadavg() },
+        ...scenarios,
+        openings,
+      },
       null,
       2,
     );
@@ -325,6 +441,7 @@ test('la digitazione resta fluida anche con una conversazione lunga', async ({
       expect.soft(median.selectionMs, label).toBeLessThan(150);
       expect.soft(median.blockedMs, label).toBeLessThan(50);
     }
+    expect.soft(openings.median.presentP95).toBeLessThan(150);
     expect(populated.median.paintP95 - empty.median.paintP95).toBeLessThan(17);
   } finally {
     await friend.close();
