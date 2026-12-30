@@ -326,8 +326,17 @@ test('01 · la ricerca GIF rimane aperta mentre si riceve uno sticker', async ({
   await pair(page, receiver);
   await expressive(receiver, gif);
   const search = receiver.getByRole('searchbox', { name: /cerca GIF/i });
+  const expectBothResults = async () => {
+    await expect(button(receiver, /^Invia Ciao$/i)).toBeVisible();
+    await expect(button(receiver, /^Invia Ciao!$/i)).toBeVisible();
+  };
+  // Wait for the automatic search as well as the immediate local result.
+  const response = receiver.waitForResponse(r =>
+    r.url().endsWith('/media/gif/search'),
+  );
   await search.fill('Ciao');
-  await expect(button(receiver, /^Invia Ciao/i)).toBeVisible();
+  expect((await response).ok()).toBe(true);
+  await expectBothResults();
   // When
   await expressive(page, sticker);
   await button(page, /^Invia Ciao/i).click();
@@ -339,7 +348,7 @@ test('01 · la ricerca GIF rimane aperta mentre si riceve uno sticker', async ({
     receiver.getByRole('tab', { name: /^GIF$/i, selected: true }),
   ).toBeVisible({ timeout: 2000 });
   await expect(search).toHaveValue('Ciao');
-  await expect(button(receiver, /^Invia Ciao/i)).toBeVisible();
+  await expectBothResults();
 });
 
 test('01 · importa un pacchetto ZIP e invia sticker e GIF al contatto', async ({
