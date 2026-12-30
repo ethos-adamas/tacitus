@@ -111,9 +111,15 @@ test('#9 · orientamento, menu e comandi restano utilizzabili', async ({
       }
       await button(mobile, 'Disattiva microfono').tap();
       await button(mobile, 'Attiva microfono').tap();
+      const opening = await watchDialog(mobile);
       await button(mobile, 'Dispositivi audio e video').tap();
-      await onScreen(mobile.getByRole('dialog'));
+      const dialog = mobile.getByRole('dialog');
+      await expect(dialog.getByRole('button').first()).toBeVisible();
+      await onScreen(dialog);
       await mobile.keyboard.press('Escape');
+      await expect(dialog).toHaveCount(0);
+      expect(await opening.evaluate(stop => stop())).toEqual([]);
+      await opening.dispose();
     }
     await button(mobile, 'Disattiva fotocamera').tap();
     await button(mobile, 'Attiva fotocamera').tap();
