@@ -176,7 +176,7 @@ it('protegge la pagina dai file rilasciati fuori dal compositore', () => {
   expect(event.defaultPrevented).toBe(true);
 });
 
-it('instrada file generici e immagini rilasciate nella zona Invia come file originale verso onFile', async () => {
+it('instrada file generici e immagini rilasciate nella zona Invia come file verso onFile', async () => {
   // Given
   const onFiles = vi.fn();
   const onFile = vi.fn();
@@ -197,10 +197,10 @@ it('instrada file generici e immagini rilasciate nella zona Invia come file orig
   );
   const root = screen.getByRole('presentation');
 
-  // When: si trascina sulla zona Invia come file originale e si rilascia un'immagine originale
+  // When: si trascina sulla zona Invia come file e si rilascia un'immagine originale
   fireEvent.dragEnter(root, { dataTransfer: dataTransferFor([rawImage]) });
   expect(await screen.findByText('Invia come foto')).toBeDefined();
-  const fileZone = screen.getByText('Invia come file originale');
+  const fileZone = screen.getByText('Invia come file');
   fireEvent.dragEnter(fileZone, { dataTransfer: dataTransferFor([rawImage]) });
   fireEvent.drop(fileZone, { dataTransfer: dataTransferFor([rawImage]) });
 

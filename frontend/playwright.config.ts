@@ -18,6 +18,16 @@ export default defineConfig({
   projects: [
     { name: 'chromium-desktop', use: { ...devices['Desktop Chrome'] } },
     { name: 'chromium-mobile', use: { ...devices['Pixel 7'] } },
+    {
+      name: 'webkit-iphone',
+      testMatch: '**/chat550.spec.ts',
+      grep: /Galleria iPhone/,
+      use: {
+        ...devices['iPhone 13'],
+        browserName: 'webkit',
+        launchOptions: { args: [] },
+      },
+    },
   ],
   webServer: [
     {

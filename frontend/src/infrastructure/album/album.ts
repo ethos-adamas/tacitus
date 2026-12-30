@@ -1,5 +1,12 @@
 import { encodeWebP, stripImageMetadata } from '../protocol/protocolAdapter';
 import { base64UrlDecodedByteLength } from '../encoding/base64Url';
+import {
+  decodeHeifPhoto,
+  HEIF_TYPES,
+  HEIF_TOO_LARGE,
+  MAX_HEIF_PIXELS,
+  isHeifPhoto,
+} from './heif';
 
 export const MAX_IMAGES = 10;
 export const MAX_IMAGE_BYTES = 5 * 1024 * 1024;
@@ -178,22 +185,40 @@ const decodeImageBitmap = async (file: File): Promise<ImageBitmap> => {
   }
 };
 
-export const PHOTO_TYPES = ['image/jpeg', 'image/png', 'image/webp'] as const;
+const RASTER_TYPES = ['image/jpeg', 'image/png', 'image/webp'] as const;
+export const PHOTO_TYPES = [
+  ...RASTER_TYPES,
+  ...HEIF_TYPES,
+  '.heic',
+  '.heif',
+] as const;
+const MAX_PHOTO_PIXELS = 24_000_000;
 
 export const decodePhotoFile = async (file: File): Promise<ImageBitmap> => {
-  if (!PHOTO_TYPES.some(type => type === file.type))
-    throw new Error('Formato non supportato. Scegli JPEG, PNG o WebP.');
+  const heif = isHeifPhoto(file);
+  if (!heif && !RASTER_TYPES.some(type => type === file.type))
+    throw new Error(
+      'Formato non supportato. Scegli JPEG, PNG, WebP, HEIC o HEIF.',
+    );
   if (file.size > 20 * 1024 * 1024)
-    throw new Error('Foto troppo grande: massimo 20 MiB per file originale.');
+    throw new Error(
+      'Foto troppo grande. Riduci il file originale a 20 MiB o meno e riprova.',
+    );
   let bitmap: ImageBitmap;
   try {
     bitmap = await decodeImageBitmap(file);
   } catch {
-    throw new Error('Impossibile leggere la foto.');
+    if (!heif) throw new Error('Impossibile leggere la foto.');
+    bitmap = await decodeHeifPhoto(file);
   }
-  if (bitmap.width * bitmap.height > 24_000_000) {
+  if (
+    bitmap.width * bitmap.height >
+    (heif ? MAX_HEIF_PIXELS : MAX_PHOTO_PIXELS)
+  ) {
     bitmap.close();
-    throw new Error('Foto troppo grande: massimo 24 megapixel.');
+    throw new Error(
+      heif ? HEIF_TOO_LARGE : 'Foto troppo grande: massimo 24 megapixel.',
+    );
   }
   return bitmap;
 };

@@ -23,6 +23,7 @@ import {
 } from 'lucide-react';
 import type { GroupId } from '../../domain/gruppi';
 import type { TacitusId } from '../../domain/tacitusId';
+import { PHOTO_TYPES } from '../../infrastructure/album/album';
 import { Button } from '../kit/Button';
 import {
   MAX_GROUP_FILE_BYTES,
@@ -619,7 +620,7 @@ const AttachmentMenu = ({
         className="photo-picker-input"
         aria-label="Scegli foto"
         type="file"
-        accept="image/jpeg,image/png,image/webp"
+        accept={PHOTO_TYPES.join(',')}
         multiple
         disabled={photosDisabled}
         onChange={handlePhotoInputChange}

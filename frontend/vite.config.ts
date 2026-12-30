@@ -32,7 +32,11 @@ const versionManifestPlugin = (version: string, buildId: string): Plugin => ({
   },
   writeBundle({ dir }) {
     if (!dir) throw new Error('Missing output directory');
-    const assets = ['/index.html', '/manifest.webmanifest'];
+    const assets = [
+      '/index.html',
+      '/manifest.webmanifest',
+      '/heic-licenses.txt',
+    ];
     for (const folder of ['assets', 'icons']) {
       for (const file of readdirSync(join(dir, folder), {
         withFileTypes: true,
@@ -65,6 +69,7 @@ export default defineConfig(({ command }) => {
     define: {
       __APP_BUILD_ID__: JSON.stringify(buildId),
     },
+    worker: { format: 'es' },
     build: {
       rolldownOptions: {
         output: {

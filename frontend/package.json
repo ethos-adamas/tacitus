@@ -26,6 +26,7 @@
     "@fontsource/share-tech-mono": "5.3.1",
     "@fontsource/shippori-mincho-b1": "5.3.1",
     "@fontsource/vt323": "5.3.1",
+    "@keeratita/heic-converter": "0.9.0",
     "@reduxjs/toolkit": "^2.12.0",
     "emoji-picker-element": "^1.30.2",
     "emoji-picker-element-data": "^1.8.0",

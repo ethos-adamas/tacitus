@@ -1,8 +1,12 @@
 import { useRef, useState, type DragEvent, type ReactNode } from 'react';
 import { FileUp, Image as ImageIcon } from 'lucide-react';
+import { isHeifPhoto } from '../../infrastructure/album/heif';
 import { contieneFile, getFilesFromEvent } from './photoDropPolicy';
 
 type DropMode = 'photo' | 'file';
+
+const photoFileDescription =
+  'Tacitus rimuove i metadati delle foto e converte le immagini HEIC e HEIF in JPEG o WebP.';
 
 type PhotoDropzoneProps = {
   children: ReactNode;
@@ -14,7 +18,8 @@ type PhotoDropzoneProps = {
 };
 
 const areAllImages = (files: readonly File[]): boolean =>
-  files.length > 0 && files.every(file => file.type.startsWith('image/'));
+  files.length > 0 &&
+  files.every(file => file.type.startsWith('image/') || isHeifPhoto(file));
 
 const resolveZoneFromTarget = (
   target: EventTarget | null,
@@ -169,9 +174,11 @@ export const PhotoDropzone = ({
             <div
               className={`drop-zone-option${hoverZone === 'file' ? ' active' : ''}`}
               data-drop-mode="file"
+              title={photoFileDescription}
               onDragEnter={handleFileZoneEnter}>
               <FileUp size={20} aria-hidden="true" />
-              <span>Invia come file originale</span>
+              <span>Invia come file</span>
+              <span className="sr-only">{photoFileDescription}</span>
             </div>
           </div>
         ) : (

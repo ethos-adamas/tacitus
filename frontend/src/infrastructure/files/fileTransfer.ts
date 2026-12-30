@@ -11,6 +11,8 @@ import {
 } from '../../domain/messaggi';
 import { stickerSignature, validStickerContent } from './stickerFormat';
 import { base64UrlDecodedByteLength } from '../encoding/base64Url';
+import { decodePhotoFile } from '../album/album';
+import { isHeifPhoto } from '../album/heif';
 import {
   readJpegExifOrientation,
   stripImageMetadata,
@@ -306,7 +308,10 @@ const reencodeOtherImage = async (
   if (!context) {
     throw new Error(IMAGE_METADATA_STRIP_ERROR);
   }
-  const bitmap = await decodeBitmapFromImageFile(file);
+  const heif = isHeifPhoto(file);
+  const bitmap = heif
+    ? await decodePhotoFile(file)
+    : await decodeBitmapFromImageFile(file);
   if (!bitmap) {
     throw new Error(IMAGE_METADATA_STRIP_ERROR);
   }
@@ -314,7 +319,7 @@ const reencodeOtherImage = async (
     if (
       bitmap.width < 1 ||
       bitmap.height < 1 ||
-      bitmap.width * bitmap.height > MAX_REENCODE_PIXELS
+      (!heif && bitmap.width * bitmap.height > MAX_REENCODE_PIXELS)
     ) {
       throw new Error(IMAGE_METADATA_STRIP_ERROR);
     }
@@ -322,16 +327,19 @@ const reencodeOtherImage = async (
     canvas.height = bitmap.height;
     context.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
 
-    const pngBlob = await canvasToBlob(canvas, 'image/png');
-    if (pngBlob && pngBlob.type === 'image/png') {
-      const strippedPng = stripImageMetadata(
-        new Uint8Array(await pngBlob.arrayBuffer()),
+    // Keep full resolution for documents. A photographic HEIF expanded as
+    // PNG can be larger than the entire file transfer allowance on mobile.
+    const format = heif ? 'image/jpeg' : 'image/png';
+    const blob = await canvasToBlob(canvas, format, heif ? 0.94 : undefined);
+    if (blob?.type === format) {
+      const stripped = stripImageMetadata(
+        new Uint8Array(await blob.arrayBuffer()),
       );
-      if (strippedPng.length >= 1 && strippedPng.length <= maxBytes) {
+      if (stripped.length >= 1 && stripped.length <= maxBytes) {
         return {
-          bytes: strippedPng,
-          mimeType: 'image/png',
-          name: replaceFileExtension(sanitizedName, '.png'),
+          bytes: stripped,
+          mimeType: format,
+          name: replaceFileExtension(sanitizedName, heif ? '.jpg' : '.png'),
         };
       }
     }

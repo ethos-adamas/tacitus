@@ -575,7 +575,11 @@ describe('fileTransfer adapter & group file frames', () => {
           new File([new Uint8Array(raw)], name, { type }),
           MAX_FILE_BYTES,
         ),
-      ).rejects.toThrow(IMAGE_METADATA_STRIP_ERROR);
+      ).rejects.toThrow(
+        type === 'image/heic'
+          ? /^Impossibile leggere la foto HEIC o HEIF/
+          : IMAGE_METADATA_STRIP_ERROR,
+      );
     }
 
     // And: i file non-immagine (PDF, ZIP, TXT) passano intatti byte-per-byte

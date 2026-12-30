@@ -99,7 +99,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        project: [chromium-desktop, chromium-mobile]
+        project: [chromium-desktop, chromium-mobile, webkit-iphone]
     steps:
       - uses: actions/checkout@v6
       - uses: actions/setup-node@v6
@@ -129,9 +129,7 @@ jobs:
           key: playwright-${{ runner.os }}-${{ hashFiles('frontend/package.json') }}
       - run: npm install --registry=https://registry.npmjs.org --no-audit --no-fund
         working-directory: frontend
-      - run: npx playwright install-deps chromium
-        working-directory: frontend
-      - run: npx playwright install chromium
+      - run: npx playwright install --with-deps ${{ matrix.project == 'webkit-iphone' && 'webkit' || 'chromium' }}
         working-directory: frontend
       - run: npm run protocol:build
         working-directory: frontend
