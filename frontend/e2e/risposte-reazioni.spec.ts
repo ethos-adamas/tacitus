@@ -434,7 +434,10 @@ test.describe('Tacitus 2.1.0 — Risposte, Reazioni, Foto di Gruppo & Mobile UX'
         ),
       },
     ];
-    await alice.page.getByLabel('Scegli foto').setInputFiles(files);
+    // Presence can precede the group key exchange. A file picker cannot be used while disabled.
+    const photoPicker = alice.page.getByLabel('Scegli foto', { exact: true });
+    await expect(photoPicker).toBeEnabled({ timeout: 15_000 });
+    await photoPicker.setInputFiles(files);
     await alice.page.getByRole('button', { name: 'Invia album' }).click();
 
     // Then: Bob receives and renders AlbumGallery and can inspect photos in PhotoViewer
