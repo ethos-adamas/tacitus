@@ -2663,3 +2663,50 @@ async fn la_quota_di_ricerca_gif_e_condivisa_fra_le_due_rotte_della_stessa_ident
     let _ = bob.close(None).await;
     srv.shutdown().await;
 }
+
+#[tokio::test]
+async fn la_ricerca_gif_gatti_restituisce_immagini_incorporate_anche_senza_provider_esterno() {
+    // Given
+    let srv = TestServer::start(|_| {}).await;
+    let (mut client, _, _, _, ready) = connect_auth(srv.address, "alice", 75, None, vec![]).await;
+    let token = ready["media_token"].as_str().unwrap();
+    let http = reqwest::Client::new();
+    let post = |path: &str, body: Value| {
+        http.post(format!("http://{}/ws/media/gif/{path}", srv.address))
+            .bearer_auth(token)
+            .header("content-type", "application/json")
+            .body(body.to_string())
+    };
+
+    // When
+    let response = post("search", json!({"query":"gatti"}))
+        .send()
+        .await
+        .unwrap();
+
+    // Then
+    assert_eq!(response.status(), 200);
+    assert_eq!(response.headers()["cache-control"], "no-store");
+    let body: Value = serde_json::from_slice(&response.bytes().await.unwrap()).unwrap();
+    let hits = body["results"].as_array().unwrap();
+    assert!(hits.iter().any(|hit| hit["id"] == "tc-gatto"));
+    let mut images = std::collections::HashSet::new();
+    for hit in hits {
+        let id = hit["id"].as_str().unwrap();
+        if !id.starts_with("wm-") {
+            continue;
+        }
+        assert!(images.insert(id), "Risultato duplicato");
+        let gif = post("content", json!({"id":id})).send().await.unwrap();
+        assert_eq!(gif.status(), 200);
+        assert_eq!(gif.headers()["content-type"], "image/gif");
+        assert_eq!(gif.headers()["cache-control"], "no-store");
+        let bytes = gif.bytes().await.unwrap();
+        assert!((14..=1024 * 1024).contains(&bytes.len()));
+        assert!(bytes.starts_with(b"GIF89a") || bytes.starts_with(b"GIF87a"));
+        assert_eq!(bytes.last(), Some(&0x3b));
+    }
+    assert!(images.len() >= 5);
+    let _ = client.close(None).await;
+    srv.shutdown().await;
+}

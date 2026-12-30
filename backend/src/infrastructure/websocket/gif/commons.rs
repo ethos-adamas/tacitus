@@ -33,6 +33,7 @@ pub(super) struct Wikimedia {
 struct Traffico {
     richieste: VecDeque<Instant>,
     ripresa: Option<Instant>,
+    ripresa_ricerca: Option<Instant>,
 }
 
 impl Wikimedia {
@@ -59,23 +60,62 @@ impl Wikimedia {
         }
     }
 
-    pub(super) async fn cerca(&self, termini: &str) -> Result<Vec<Animazione>, StatusCode> {
-        let parole = termini_ricerca(termini);
+    pub(super) async fn cerca(
+        &self,
+        termini: &[&str],
+        attesa: Duration,
+    ) -> Result<Vec<Animazione>, StatusCode> {
+        // Il client invia solo testo libero. Namespace, operatori e filtri
+        // appartengono esclusivamente all'adattatore.
+        let parole = termini
+            .iter()
+            .copied()
+            .filter(|p| p.chars().all(char::is_alphanumeric))
+            .collect::<Vec<_>>()
+            .join(" ");
         if parole.is_empty() {
             return Ok(vec![]);
         }
+        if self
+            .traffico
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .ripresa_ricerca
+            .is_some_and(|t| Instant::now() < t)
+        {
+            return Err(StatusCode::SERVICE_UNAVAILABLE);
+        }
         let ricerca = format!(
-            r#"{parole} filemime:"image/gif" filesize:5,1024 filew:96,640 fileh:96,640 haswbstatement:P275=Q6938433|P6216=Q19652"#
+            r#"intitle:"{parole}" filemime:"image/gif" filesize:5,1024 filew:96,640 fileh:96,640 haswbstatement:P275=Q6938433|P6216=Q19652"#
         );
-        let pagine = self
-            .metadati(&[
-                ("generator", "search"),
-                ("gsrnamespace", "6"),
-                ("gsrlimit", "40"),
-                ("gsrsearch", &ricerca),
-            ])
-            .await?;
-        Ok(pagine.into_iter().map(|pagina| pagina.animazione).collect())
+        let parametri = [
+            ("generator", "search"),
+            ("gsrnamespace", "6"),
+            ("gsrlimit", "30"),
+            ("gsrsearch", &ricerca),
+        ];
+        let pagine = tokio::time::timeout(attesa, self.metadati(&parametri))
+            .await
+            .unwrap_or(Err(StatusCode::SERVICE_UNAVAILABLE));
+        // CirrusSearch può segnalare sovraccarico anche su HTTP 200. Lasciamo
+        // funzionare le anteprime già trovate e sospendiamo solo le ricerche.
+        if pagine.is_err() {
+            self.traffico
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .ripresa_ricerca = Some(Instant::now() + Duration::from_secs(3));
+        }
+        Ok(pagine?
+            .into_iter()
+            .map(|pagina| pagina.animazione)
+            .filter(|voce| {
+                let titolo = voce.title.to_lowercase();
+                let parole_titolo = super::termini::parole(&titolo);
+                parole
+                    .split_whitespace()
+                    .all(|parola| parole_titolo.contains(&parola))
+            })
+            .collect())
     }
 
     pub(super) async fn scarica(&self, id: &str) -> Result<Vec<u8>, StatusCode> {
@@ -140,6 +180,9 @@ impl Wikimedia {
             .leggi(richiesta, "application/json", MAX_JSON_BYTES)
             .await?;
         let risposta: Value = serde_json::from_slice(&dati).map_err(|_| ERRORE)?;
+        if risposta["error"]["code"] == "cirrussearch-too-busy-error" {
+            return Err(StatusCode::SERVICE_UNAVAILABLE);
+        }
         if risposta.get("error").is_some()
             || risposta.get("batchcomplete") != Some(&Value::Bool(true))
         {
@@ -226,38 +269,6 @@ impl Wikimedia {
         traffico.richieste.push_back(ora);
         Ok(())
     }
-}
-
-fn termini_ricerca(termini: &str) -> String {
-    // Solo testo libero. Filtri di ricerca e namespace sono fissati dal server.
-    termini
-        .split(|c: char| !c.is_alphanumeric())
-        .filter(|p| !p.is_empty())
-        .map(|p| match p {
-            "gatto" | "gatti" | "gattino" | "cats" => "cat",
-            "cane" | "cani" | "cucciolo" | "dogs" => "dog",
-            "risata" | "risate" | "ridere" => "laugh",
-            "felice" | "gioia" | "felicità" => "happy",
-            "amore" => "love",
-            "cuore" => "heart",
-            "mare" => "sea",
-            "festa" => "party",
-            "auguri" | "compleanno" => "birthday",
-            "ciao" => "hello",
-            "grazie" => "thanks",
-            "ballo" | "ballare" => "dance",
-            "triste" => "sad",
-            "pioggia" => "rain",
-            "fiore" | "fiori" => "flower",
-            "notte" => "night",
-            "sole" => "sun",
-            "luna" => "moon",
-            "terra" => "earth",
-            "spazio" => "space",
-            _ => p,
-        })
-        .collect::<Vec<_>>()
-        .join(" ")
 }
 
 struct FileCommons {

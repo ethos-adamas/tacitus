@@ -22,7 +22,9 @@ Per il linguaggio di dominio e le note architetturali complete vedi [`CONTEXT.md
 
 La ricerca nel pannello GIF è locale. L'app contatta il [proxy Tacitus](docs/adr/0003-proxy-gif.md) solo quando l'utente sceglie esplicitamente la ricerca online, anche se il server ha Wikimedia abilitato. Il proxy riceve i termini tramite HTTPS e li elabora in chiaro in memoria. Il dispositivo cifra la GIF scelta come allegato prima di inviarla.
 
-L'immagine Docker distribuita imposta `GIF_PROVIDER=commons` e il manifesto K3s conferma questo valore. Il proxy aggiunge GIF animate CC0 o di pubblico dominio da Wikimedia Commons alle 16 reazioni Tacitus in MP4 muto. **Per disattivare Wikimedia impostare `GIF_PROVIDER=tacitus`** nell'ambiente del container e ricrearlo. Su K3s cambiare il valore nel Deployment e applicare l'aggiornamento. Rimuovere la variabile dal manifesto ripristina il valore `commons` dell'immagine. Per il binario avviato fuori dal container, in assenza della variabile è disponibile solo il catalogo Tacitus.
+Il relay include 16 reazioni in MP4 muto e [14 GIF selezionate](media/gif/commons/README.md). Con almeno quattro corrispondenze offre subito i risultati del proprio catalogo. Con meno corrispondenze può estendere la ricerca a Wikimedia Commons, che riceve le parole normalizzate e l'indirizzo IP del relay. Se Wikimedia non risponde restano disponibili i risultati già trovati.
+
+L'immagine Docker distribuita imposta `GIF_PROVIDER=commons` e il manifesto K3s conferma questo valore. **Per disattivare le richieste a Wikimedia impostare `GIF_PROVIDER=tacitus`** nell'ambiente del container e ricrearlo. Su K3s cambiare il valore nel Deployment e applicare l'aggiornamento. Rimuovere la variabile dal manifesto ripristina il valore `commons` dell'immagine. Per il binario avviato fuori dal container, in assenza della variabile è disponibile solo il catalogo incorporato.
 
 Wikimedia richiede DNS e accesso HTTPS in uscita a `commons.wikimedia.org` e `upload.wikimedia.org`. Non occorrono chiavi API. Evitare la registrazione di corpi HTTP e intestazioni di autorizzazione anche sui proxy intermedi.
 
@@ -64,7 +66,7 @@ cargo test -p tacitus-backend --test lean_contract_drift
 - `ICE_STUN_URLS`: lista CSV di URL `stun:`/`stuns:` (se omessa usa STUN pubblici predefiniti; se esplicitamente vuota disabilita STUN);
 - `TURN_URLS`, `TURN_SECRET`: URL `turn:`/`turns:` e segreto condiviso per generare credenziali TURN temporanee RFC 5389 (impostare insieme; configurazione parziale rifiutata);
 - `MEDIA_TOKEN_SECRET` firma i Bearer `media_token` degli endpoint `/api/v5/media/{voice,sync,attachment,gif}`. In assenza di questo valore il relay genera un segreto a ogni avvio.
-- `GIF_PROVIDER` vale `commons` nell'immagine distribuita. Impostare `GIF_PROVIDER=tacitus` per disattivare Wikimedia. La ricerca online richiede sempre una scelta esplicita dell'utente.
+- `GIF_PROVIDER` vale `commons` nell'immagine distribuita. Impostare `GIF_PROVIDER=tacitus` per consultare solo il catalogo incorporato.
 - `METRICS_LISTEN_ADDR`: listener interno Prometheus zero-PII `GET /metrics` (default `0.0.0.0:9090`; vuoto per disabilitarlo; mai esposto su `:3000`);
 - `TRUSTED_PROXY_IPS`: IP esatti dei reverse proxy autorizzati per leggere `X-Forwarded-For` da destra verso sinistra.
 

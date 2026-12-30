@@ -1,6 +1,7 @@
 //! Solo ricerca e anteprima. L'invio segue il normale percorso degli allegati cifrati.
 mod catalogo;
 mod commons;
+mod termini;
 
 use std::{sync::Arc, time::Duration};
 
@@ -24,6 +25,7 @@ use crate::infrastructure::storage::SqliteStore;
 use commons::Wikimedia;
 
 const MAX_RISULTATI: usize = 12;
+const MIN_RISULTATI_CATALOGO: usize = 4;
 const MAX_MEDIA_BYTES: usize = 1024 * 1024;
 const FINESTRA_GIF: Duration = Duration::from_secs(60);
 
@@ -142,13 +144,40 @@ async fn cerca(
     if query.trim().is_empty() || query.chars().count() > 80 || contiene_controlli(&query) {
         return Err(StatusCode::BAD_REQUEST);
     }
-    let termini = query.trim().to_lowercase();
-    let mut results = catalogo::cerca(&termini);
-    if results.len() < MAX_RISULTATI
+    let query = query
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .to_lowercase();
+    let parole = termini::parole(&query);
+    let mut results = catalogo::cerca(&parole);
+    // Per le ricerche già coperte dal catalogo del relay evitiamo di
+    // trasmettere le parole a terzi e di attendere risultati meno pertinenti.
+    if results.len() < MIN_RISULTATI_CATALOGO
         && let Some(provider) = &stato.gif.commons
     {
-        match provider.cerca(&termini).await {
-            Ok(esterne) => results.extend(esterne.into_iter().take(MAX_RISULTATI - results.len())),
+        let attesa = match results.len() {
+            0 => Duration::from_secs(3),
+            1 => Duration::from_millis(1200),
+            _ => Duration::from_millis(850),
+        };
+        match provider.cerca(&parole, attesa).await {
+            Ok(esterne) => {
+                for voce in esterne {
+                    if results.len() == MAX_RISULTATI {
+                        break;
+                    }
+                    // La stessa pagina può comparire sia come estratto selezionato
+                    // sia come originale remoto, con checksum diversi.
+                    let pagina = voce.id.rsplit_once('-').map(|(p, _)| p);
+                    if !results
+                        .iter()
+                        .any(|r| r.id.rsplit_once('-').map(|(p, _)| p) == pagina)
+                    {
+                        results.push(voce);
+                    }
+                }
+            }
             Err(status) if results.is_empty() => return Err(status),
             Err(_) => {} // I risultati Tacitus restano disponibili anche a provider saturo.
         }
@@ -171,8 +200,8 @@ async fn scarica(State(stato): State<StatoHttp>, req: Request) -> Result<Respons
     {
         return Err(StatusCode::BAD_REQUEST);
     }
-    if let Some(mp4) = catalogo::contenuto(&id) {
-        return Ok(([(header::CONTENT_TYPE, "video/mp4")], mp4).into_response());
+    if let Some((tipo, dati)) = catalogo::contenuto(&id) {
+        return Ok(([(header::CONTENT_TYPE, tipo)], dati).into_response());
     }
     let provider = stato.gif.commons.as_ref().ok_or(StatusCode::NOT_FOUND)?;
     let gif = provider.scarica(&id).await?;

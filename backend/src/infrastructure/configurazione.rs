@@ -50,7 +50,7 @@ pub struct Configurazione {
 
 impl Configurazione {
     /// L'immagine distribuita imposta GIF_PROVIDER=commons. Per disattivare Wikimedia
-    /// usare GIF_PROVIDER=tacitus. L'utente deve sempre scegliere la ricerca online.
+    /// usare GIF_PROVIDER=tacitus. Il catalogo del relay resta disponibile in entrambi i casi.
     pub(super) fn usa_wikimedia_commons() -> bool {
         env::var("GIF_PROVIDER").as_deref() == Ok("commons")
     }
