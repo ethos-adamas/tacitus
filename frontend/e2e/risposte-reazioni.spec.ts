@@ -676,7 +676,20 @@ test.describe('Tacitus 2.1.0 — Risposte, Reazioni, Foto di Gruppo & Mobile UX'
     const isolatedBubble = alice.page.locator(
       '.message-context-preview .message',
     );
-    await expect(isolatedBubble).toHaveAttribute('data-selectable', 'true');
+    await expect(isolatedBubble).not.toHaveAttribute('data-selectable', 'true');
+    await expect(isolatedBubble.locator('p')).toHaveAttribute(
+      'data-selectable',
+      'true',
+    );
+    await expect(isolatedBubble).toHaveCSS('user-select', 'none');
+    await expect(isolatedBubble.locator('time')).toHaveCSS(
+      'user-select',
+      'none',
+    );
+    await expect(alice.page.locator('.message-context-actions')).toHaveCSS(
+      'user-select',
+      'none',
+    );
     const selectability = await alice.page.evaluate(() => {
       const isolated = document.querySelector(
         '.message-context-preview .message p',
@@ -691,6 +704,8 @@ test.describe('Tacitus 2.1.0 — Risposte, Reazioni, Foto di Gruppo & Mobile UX'
     expect(selectability.behindUserSelect).toBe('none');
 
     const mobileActions = alice.page.locator('.message-context-actions button');
+    for (const action of await mobileActions.all())
+      await expect(action).toHaveCSS('user-select', 'none');
     await expect(mobileActions).toHaveText([
       'Rispondi',
       'Copia testo',
